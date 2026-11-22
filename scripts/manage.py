@@ -3461,7 +3461,7 @@ class Application(ShellCmd, metaclass=MetaCommander):
             "GGML_CUDA": "1",
             "GGML_METAL": "0",
             "CMAKE_CUDA_COMPILER_LAUNCHER": "ccache",
-            "CMAKE_CUDA_ARCHITECTURES": "75",
+            "CMAKE_CUDA_ARCHITECTURES": "75-real;80-virtual",
         },
         "hip": {
             "GGML_HIP": "1",
