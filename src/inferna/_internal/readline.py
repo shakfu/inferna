@@ -2,8 +2,7 @@
 
 This module exists to enable up/down-arrow history cycling, in-line
 editing (Ctrl-A / Ctrl-E / Ctrl-R / etc.), and persistent history files
-for the interactive modes of ``inferna rag``, ``inferna chat``, and any
-other future REPL-style command.
+for the interactive mode of ``inferna chat``.
 
 The actual mechanism is the standard library's :mod:`readline` module:
 just importing it transparently upgrades Python's built-in :func:`input`
@@ -11,12 +10,6 @@ to use libreadline (or libedit on macOS) for line editing, with no
 other code changes required. This module's only job is to wire up
 history file persistence and to gracefully no-op on platforms where
 ``readline`` isn't available.
-
-Why a dedicated module rather than inlining the few lines into each
-caller: the helper is shared between :mod:`inferna.__main__` (which
-hosts ``cmd_rag``'s interactive loop) and :mod:`inferna.llama.chat`
-(which has its own ``chat_loop``), so a single source of truth avoids
-the two paths drifting apart.
 """
 
 from __future__ import annotations
@@ -188,14 +181,13 @@ def _patch_libedit_history_header(path: str) -> None:
 def history_path_for(command: str) -> str:
     """Return the canonical history file path for a inferna subcommand.
 
-    Inferna's REPLs use one history file per command so the rag history
-    and the chat history don't overwrite each other. The path follows
+    Each REPL gets its own history file. The path follows
     the conventional ``~/.{tool}_{command}_history`` pattern that
     Python's built-in REPL, ``ipython``, and most CLI tools use, so
     users can easily find and edit it.
 
     Args:
-        command: Subcommand name, e.g. ``"rag"`` or ``"chat"``.
+        command: Subcommand name, e.g. ``"chat"``.
 
     Returns:
         Absolute path (tilde-expanded) to the history file.

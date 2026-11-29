@@ -9,20 +9,23 @@ Three groups:
 from __future__ import annotations
 
 import glob as _glob
+import hashlib
 import json
 import logging
 import os
 import re
 import struct
 import time
+import warnings
 from typing import Any, Optional
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, OpenerDirector, Request, build_opener
 
 logger = logging.getLogger(__name__)
 
 # Imported lazily inside callers to avoid an import cycle through llama_cpp.py.
-# from . import _llama_native as _N
+# from inferna._native import llama as _N
 #
 # nanobind-bound `LlamaBatch` has no static type stub, so mypy sees it
 # as `Any`. Public batch-pool helpers below are typed `Any` for that
@@ -108,7 +111,7 @@ class BatchMemoryPool:
 
     def get_batch(self, n_tokens: int, embd: int, n_seq_max: int) -> Any:
         # Imported lazily to avoid an import cycle.
-        from . import _llama_native as _N
+        from inferna._native import llama as _N
 
         key: _BatchKey = (n_tokens, embd, n_seq_max)
         if n_tokens > self._max_batch_size:
@@ -134,6 +137,9 @@ class BatchMemoryPool:
     def return_batch(self, batch: Any) -> None:
         # Pool key is the construction-time capacity, not the live token count.
         # LlamaBatch exposes both as `_n_tokens` and `n_tokens_capacity`.
+        # A closed batch has freed arrays; handing it out again would reuse them.
+        if batch._closed or not batch.owner:
+            return
         n_tokens: int = batch._n_tokens
         embd: int = batch.embd
         n_seq_max: int = batch.n_seq_max
@@ -188,14 +194,59 @@ def _get_cache_dir() -> str:
 
 
 def _split_repo_tag(hf_repo_with_tag: str) -> tuple[str, str]:
+    """Split 'user/repo:tag' into ('user/repo', 'tag'); tag defaults to 'latest'.
+
+    Both become URL and cache-file name parts, so they are restricted to safe characters.
+    """
     if ":" in hf_repo_with_tag:
         idx = hf_repo_with_tag.rfind(":")
-        return hf_repo_with_tag[:idx], hf_repo_with_tag[idx + 1 :]
-    return hf_repo_with_tag, "latest"
+        repo, tag = hf_repo_with_tag[:idx], hf_repo_with_tag[idx + 1 :]
+    else:
+        repo, tag = hf_repo_with_tag, "latest"
+    if not re.fullmatch(r"[\w.-]+(/[\w.-]+)*", repo) or ".." in repo.split("/"):
+        raise ValueError(f"invalid repository name: {repo!r}")
+    if not re.fullmatch(r"[\w.-]+", tag) or tag in (".", ".."):
+        raise ValueError(f"invalid tag: {tag!r}")
+    return repo, tag
+
+
+def _safe_cache_path(cache_dir: str, name: str) -> str:
+    """``cache_dir/name``, refusing a name (from a remote manifest) that would land outside cache_dir."""
+    if not name or os.path.isabs(name) or "\\" in name or ".." in name.replace("\\", "/").split("/"):
+        raise ValueError(f"unsafe file name from manifest: {name!r}")
+    root = os.path.realpath(cache_dir)
+    path = os.path.realpath(os.path.join(root, name))
+    if os.path.commonpath([root, path]) != root:
+        raise ValueError(f"unsafe file name from manifest: {name!r}")
+    return path
 
 
 def _get_model_endpoint() -> str:
-    return os.environ.get("LLAMA_CACHE_MODEL_ENDPOINT", "https://huggingface.co")
+    """The model endpoint URL (LLAMA_CACHE_MODEL_ENDPOINT), which must be http(s)."""
+    endpoint = os.environ.get("LLAMA_CACHE_MODEL_ENDPOINT", "https://huggingface.co").rstrip("/")
+    parts = urlsplit(endpoint)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError(f"LLAMA_CACHE_MODEL_ENDPOINT must be an http(s) URL, got {endpoint!r}")
+    if parts.scheme == "http" and parts.hostname not in ("localhost", "127.0.0.1", "::1"):
+        warnings.warn(f"model endpoint {endpoint} is plain http: tokens and files travel unencrypted")
+    return endpoint
+
+
+class _StripAuthOnHostChange(HTTPRedirectHandler):
+    """Drop Authorization when a redirect leaves the original host.
+
+    Hugging Face resolve/ URLs redirect to a CDN; urllib forwards every header.
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None and urlsplit(newurl).hostname != urlsplit(req.full_url).hostname:
+            new.remove_header("Authorization")
+        return new
+
+
+def _opener() -> OpenerDirector:
+    return build_opener(_StripAuthOnHostChange)
 
 
 def _url_request(
@@ -209,7 +260,7 @@ def _url_request(
         for k, v in headers.items():
             req.add_header(k, v)
     try:
-        resp = urlopen(req, timeout=timeout)
+        resp = _opener().open(req, timeout=timeout)
         return resp.status, dict(resp.headers), resp.read()
     except HTTPError as e:
         return e.code, dict(e.headers), e.read() if hasattr(e, "read") else b""
@@ -270,8 +321,12 @@ def _download_file(
     if head_status < 200 or head_status >= 400:
         return False
 
-    remote_etag = head_headers.get("ETag", "").strip('"')
+    raw_etag = head_headers.get("ETag", "")
+    remote_etag = raw_etag.strip('"')
     accepts_ranges = head_headers.get("Accept-Ranges", "").lower() == "bytes"
+    # Resuming needs a strong ETag for If-Range: without one, a file changed
+    # upstream would be appended to the old partial download.
+    can_resume = accepts_ranges and bool(raw_etag) and not raw_etag.startswith("W/")
 
     if os.path.exists(dest_path) and os.path.exists(etag_path):
         with open(etag_path, "r") as f:
@@ -286,10 +341,11 @@ def _download_file(
             req = Request(url)
             for k, v in headers.items():
                 req.add_header(k, v)
-            if resume_from > 0 and accepts_ranges:
+            if resume_from > 0 and can_resume:
                 req.add_header("Range", f"bytes={resume_from}-")
+                req.add_header("If-Range", raw_etag)  # a changed file comes back whole, as 200
 
-            resp = urlopen(req, timeout=300)
+            resp = _opener().open(req, timeout=300)
             status = resp.status
             if status not in (200, 206):
                 if attempt < max_retries - 1:
@@ -359,7 +415,7 @@ def download_model(
         endpoint = _get_model_endpoint()
         url = f"{endpoint}/{repo}/resolve/main/{gguf_file}"
         if not model_path:
-            model_path = os.path.join(_get_cache_dir(), gguf_file)
+            model_path = _safe_cache_path(_get_cache_dir(), gguf_file)
 
     if not url:
         return False
@@ -449,13 +505,22 @@ def resolve_docker_model(docker_repo: str) -> str:
 
     cache_dir = _get_cache_dir()
     safe_name = repo.replace("/", "_")
-    dest_path = os.path.join(cache_dir, f"{safe_name}_{tag}.gguf")
+    dest_path = _safe_cache_path(cache_dir, f"{safe_name}_{tag}.gguf")
     if os.path.exists(dest_path):
         return dest_path
 
     blob_url = f"https://registry-1.docker.io/v2/{repo}/blobs/{digest}"
     if not _download_file(blob_url, dest_path, headers={"Authorization": f"Bearer {docker_token}"}):
         raise RuntimeError(f"Failed to download Docker blob for {repo}:{tag}")
+
+    # The blob is content-addressed: check it is the one the manifest names.
+    h = hashlib.sha256()
+    with open(dest_path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    if h.hexdigest() != digest.split(":", 1)[1].lower():
+        os.remove(dest_path)
+        raise RuntimeError(f"Docker blob for {repo}:{tag} does not match digest {digest}")
     return dest_path
 
 

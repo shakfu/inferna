@@ -36,12 +36,6 @@ def manage():
     return module
 
 
-@pytest.fixture
-def shared_ggml(monkeypatch):
-    """Select the shared-ggml configuration every GPU build actually uses."""
-    monkeypatch.setenv("SD_USE_VENDORED_GGML", "0")
-
-
 def test_every_tree_that_links_the_shared_ggml_gets_the_define(manage):
     """llama.cpp and whisper.cpp must both be built with SD's value.
 
@@ -65,7 +59,7 @@ def test_every_tree_that_links_the_shared_ggml_gets_the_define(manage):
         )
 
 
-def test_max_name_flags_append_to_platform_defaults(manage, shared_ggml):
+def test_max_name_flags_append_to_platform_defaults(manage):
     """`_INIT`, not `CMAKE_<LANG>_FLAGS`: a -D of the latter drops MSVC's /EHsc /GR."""
     flags = manage.LlamaCppBuilder()._ggml_max_name_flags({})
     define = f"-DGGML_MAX_NAME={manage.StableDiffusionCppBuilder.GGML_MAX_NAME}"
@@ -73,16 +67,11 @@ def test_max_name_flags_append_to_platform_defaults(manage, shared_ggml):
 
 
 @pytest.mark.parametrize("backend, lang", [("GGML_CUDA", "CUDA"), ("GGML_HIP", "HIP")])
-def test_max_name_flags_reach_gpu_compilers(manage, shared_ggml, backend, lang):
+def test_max_name_flags_reach_gpu_compilers(manage, backend, lang):
     """CUDA and HIP have their own flag sets; .cu files otherwise see the default 64."""
     builder = manage.LlamaCppBuilder()
     assert f"CMAKE_{lang}_FLAGS_INIT" in builder._ggml_max_name_flags({backend: "ON"})
     assert f"CMAKE_{lang}_FLAGS_INIT" not in builder._ggml_max_name_flags({backend: "OFF"})
-
-
-def test_max_name_flags_unused_for_vendored_ggml(manage, monkeypatch):
-    monkeypatch.setenv("SD_USE_VENDORED_GGML", "1")
-    assert manage.LlamaCppBuilder()._ggml_max_name_flags({}) == {}
 
 
 def test_cmakelists_matches_the_propagated_value(manage):
@@ -103,7 +92,7 @@ def test_xcframework_matches_the_propagated_value(manage):
     assert [int(v) for v in found] == [pinned] * len(found)
 
 
-def test_verify_rejects_a_stale_pin(manage, tmp_path, monkeypatch, shared_ggml):
+def test_verify_rejects_a_stale_pin(manage, tmp_path, monkeypatch):
     """A drifted upstream value must fail the build, not warn."""
     builder = manage.StableDiffusionCppBuilder()
     (tmp_path / "CMakeLists.txt").write_text("add_definitions(-DGGML_MAX_NAME=%d)\n" % (builder.GGML_MAX_NAME + 32))
@@ -112,23 +101,14 @@ def test_verify_rejects_a_stale_pin(manage, tmp_path, monkeypatch, shared_ggml):
         builder._verify_ggml_max_name()
 
 
-def test_verify_accepts_a_current_pin(manage, tmp_path, monkeypatch, shared_ggml):
+def test_verify_accepts_a_current_pin(manage, tmp_path, monkeypatch):
     builder = manage.StableDiffusionCppBuilder()
     (tmp_path / "CMakeLists.txt").write_text("add_definitions(-DGGML_MAX_NAME=%d)\n" % builder.GGML_MAX_NAME)
     monkeypatch.setattr(type(builder), "src_dir", property(lambda self: tmp_path))
     builder._verify_ggml_max_name()  # must not raise
 
 
-def test_verify_is_skipped_for_a_vendored_ggml(manage, tmp_path, monkeypatch):
-    """With SD on its own ggml there is no shared struct to keep in step."""
-    monkeypatch.setenv("SD_USE_VENDORED_GGML", "1")
-    builder = manage.StableDiffusionCppBuilder()
-    (tmp_path / "CMakeLists.txt").write_text("add_definitions(-DGGML_MAX_NAME=9999)\n")
-    monkeypatch.setattr(type(builder), "src_dir", property(lambda self: tmp_path))
-    builder._verify_ggml_max_name()  # must not raise
-
-
-def test_pin_matches_the_vendored_stable_diffusion_checkout(manage):
+def test_pin_matches_the_stable_diffusion_checkout(manage):
     """When the SD tree is on disk, the pin must describe it."""
     sd_cmakelists = ROOT / "build" / "stable-diffusion.cpp" / "CMakeLists.txt"
     if not sd_cmakelists.exists():
@@ -241,12 +221,10 @@ def test_stamp_is_not_written_when_configure_fails(manage, tmp_path):
     assert not (build_dir / manage.ShellCmd.CMAKE_ARGS_STAMP).exists()
 
 
-def test_shared_ggml_is_the_default_in_manage_and_cmake(manage, monkeypatch):
-    """manage.py syncs SD's ggml only if it agrees with CMake that sharing is on."""
-    monkeypatch.delenv("SD_USE_VENDORED_GGML", raising=False)
-    assert manage.StableDiffusionCppBuilder.uses_shared_ggml()
+def test_cmake_rejects_vendored_sd_ggml():
+    """One extension links one ggml, so CMake must refuse SD's own copy."""
     cmake = (ROOT / "CMakeLists.txt").read_text()
-    assert re.search(r"option\(SD_USE_VENDORED_GGML\b[^)]*\bOFF\)", cmake)
+    assert re.search(r"if\(SD_USE_VENDORED_GGML\b[^\n]*\n\s*message\(FATAL_ERROR", cmake)
 
 
 def _whisper_with_src(manage, tmp_path, monkeypatch, platform):

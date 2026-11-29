@@ -150,13 +150,9 @@ def _owner_map() -> dict[str, Component]:
 # Shell helpers
 
 
-def run(
-    cmd: Sequence[str | Path],
-    cwd: Path | str | None = None,
-    env: dict[str, str] | None = None,
-) -> None:
+def run(cmd: Sequence[str | Path], cwd: Path | str | None = None) -> None:
     print(f"+ {' '.join(str(c) for c in cmd)}")
-    subprocess.run([str(c) for c in cmd], check=True, cwd=cwd, env=env)
+    subprocess.run([str(c) for c in cmd], check=True, cwd=cwd)
 
 
 def run_capture(cmd: Sequence[str | Path]) -> str:
@@ -177,21 +173,12 @@ def ensure_dylibs() -> None:
 
     Idempotent: skips any project whose dylib is already present.
     """
-    # SD_USE_VENDORED_GGML is the only ggml switch for SD; see
-    # docs/build_backends.md. Fail rather than silently override it.
-    if os.environ.get("SD_USE_VENDORED_GGML", "0") != "0":
-        fail(
-            "SD_USE_VENDORED_GGML=1 is not supported here: the xcframeworks ship one "
-            "Ggml.framework built from llama.cpp, and libstable-diffusion links it."
-        )
-    env = {**os.environ, "SD_USE_VENDORED_GGML": "0"}
-
     # Ensure source trees are cloned. manage.py's --deps-only path runs
     # the static build but more importantly clones the repos.
     if not LLAMA_SRC.exists():
-        run([sys.executable, "scripts/manage.py", "build", "--llama-cpp", "--deps-only"], cwd=ROOT, env=env)
+        run([sys.executable, "scripts/manage.py", "build", "--llama-cpp", "--deps-only"], cwd=ROOT)
     if not WHISPER_SRC.exists():
-        run([sys.executable, "scripts/manage.py", "build", "--whisper-cpp", "--deps-only"], cwd=ROOT, env=env)
+        run([sys.executable, "scripts/manage.py", "build", "--whisper-cpp", "--deps-only"], cwd=ROOT)
     if not SD_SRC.exists():
         run(
             [
@@ -200,11 +187,9 @@ def ensure_dylibs() -> None:
                 "build",
                 "--stable-diffusion",
                 "--deps-only",
-                "--sd-shared-ggml",
                 "--no-sd-examples",
             ],
             cwd=ROOT,
-            env=env,
         )
 
     # Build llama.cpp shared with GGML_BACKEND_DL=OFF so every ggml backend
@@ -265,9 +250,7 @@ def ensure_dylibs() -> None:
                 "-DSD_BUILD_SHARED_LIBS=ON",
                 "-DSD_BUILD_SHARED_GGML_LIB=ON",
                 "-DSD_BUILD_EXAMPLES=OFF",
-                # Shared-mode values of the options StableDiffusionCppBuilder._ggml_options
-                # derives from SD_USE_VENDORED_GGML. Setting the source dir, instead of
-                # copying over SD's ggml/, keeps SD's fork intact for vendored builds.
+                # Same values StableDiffusionCppBuilder._ggml_options passes.
                 "-DSD_USE_UPSTREAM_GGML=ON",
                 f"-DSD_GGML_SOURCE_DIR={LLAMA_SRC / 'ggml'}",
                 "-DGGML_METAL_EMBED_LIBRARY=ON",

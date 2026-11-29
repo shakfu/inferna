@@ -1,13 +1,18 @@
 """Public surface of the whisper.cpp wrapper.
 
 After the Cython → nanobind migration this is a pure-Python facade that
-re-exports the native bindings (``_whisper_native``). External callers
+re-exports the native bindings (``inferna._native.whisper``). External callers
 continue to ``from inferna.whisper.whisper_cpp import ...`` the same names
 they used before.
 """
 
-from ._whisper_native import *  # noqa: F401,F403
-from . import _whisper_native as _N
+from inferna import _native as _ext
+
+if not hasattr(_ext, "whisper"):
+    raise ImportError("inferna was built without whisper.cpp; rebuild with WITH_WHISPER=1")
+
+from inferna._native.whisper import *  # noqa: E402,F401,F403
+from inferna._native import whisper as _N  # noqa: E402
 
 # Classes
 WhisperContext = _N.WhisperContext

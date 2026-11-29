@@ -107,22 +107,6 @@ async def main():
 asyncio.run(main())
 ```
 
-## Using Agents
-
-Build tool-using AI agents:
-
-```python
-from inferna import LLM
-from inferna.agents import ReActAgent
-from inferna.agents.tools import calculator  # safe arithmetic, no eval
-
-llm = LLM("models/Llama-3.2-1B-Instruct-Q8_0.gguf")
-agent = ReActAgent(llm=llm, tools=[calculator])
-
-result = agent.run("What is 25 * 4?")
-print(result.answer)  # "100"
-```
-
 ## Configuration Options
 
 Customize generation behavior:
@@ -218,5 +202,3 @@ for i in range(ctx.full_n_segments()):
 - [API Reference](api_reference.md) - Complete API documentation
 
 - [Cookbook](cookbook.md) - Practical recipes and patterns
-
-- [Agents Overview](agents_overview.md) - Building tool-using agents

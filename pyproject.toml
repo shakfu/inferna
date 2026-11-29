@@ -32,7 +32,8 @@ Issues = "https://github.com/shakfu/inferna/issues"
 inferna = "inferna.__main__:main"
 
 [build-system]
-requires = ["scikit-build-core", "nanobind>=2.12.0"]
+# Pinned: these generate and package the shipped binaries. Bump deliberately.
+requires = ["scikit-build-core==1.1.2", "nanobind==2.12.0"]
 build-backend = "scikit_build_core.build"
 
 [tool.scikit-build]
@@ -48,8 +49,6 @@ wheel.packages = ["src/inferna"]
 wheel.exclude = ["*.cpp", "*.c", "*.h", "*.hpp", "*.a", "**/.gitignore"]
 wheel.license-files = [
     "LICENSE",
-    "thirdparty/sqlite-vector/LICENSE.md",
-    "thirdparty/llama.cpp/include/cpp-httplib/LICENSE",
     "thirdparty/*/licenses/**/*",
 ]
 build-dir = "build/{wheel_tag}"
@@ -57,7 +56,6 @@ sdist.include = [
     "thirdparty/llama.cpp/include",
     "thirdparty/stable-diffusion.cpp/include",
     "thirdparty/whisper.cpp/include",
-    "thirdparty/sqlite-vector",
     "thirdparty/llama.cpp/licenses",
     "thirdparty/stable-diffusion.cpp/licenses",
     "thirdparty/whisper.cpp/licenses",
@@ -94,7 +92,6 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "__init__.py" = ["F401", "E402"]  # Re-exports, native dep setup before imports
-"src/inferna/agents/*" = ["E402", "F811", "F821"]  # Conditional imports, forward refs, factory methods
 "src/inferna/__main__.py" = ["E402"]  # Imports run after _silence_stderr is set up to suppress native-lib stderr at import
 "src/inferna/api.py" = ["E402"]  # Import after path setup
 "src/inferna/batching.py" = ["E402"]  # Import after path setup
@@ -109,25 +106,20 @@ ignore_missing_imports = true
 exclude = ["src/inferna/_vendor/"]
 # check_untyped_defs = false
 
-# Third-party libraries without bundled type stubs. We don't take a hard
-# dependency on these (most are optional integrations), so we tell mypy
-# to treat their imports as untyped rather than requiring stubs to be
-# installed in the dev environment.
+# requests is optional (LlamaServer readiness checks) and ships no stubs.
 [[tool.mypy.overrides]]
-module = ["requests", "langchain.*", "langchain_core.*"]
+module = ["requests"]
 ignore_missing_imports = true
 follow_imports = "skip"
 
-# These modules subclass inferna.api.LLM, which under strict +
-# follow_imports=skip degrades to Any. The subclass relationship is
-# real, not a workaround — relax the strict subclass check rather than
-# dropping skip globally (which slows the whole typecheck pass).
+# The extension has no stubs yet. Without this, mypy reads the C++ source dir
+# src/inferna/_native/ as an empty namespace package.
 [[tool.mypy.overrides]]
-module = ["inferna.agents.constrained", "inferna.integrations.langchain"]
-disallow_subclassing_any = false
+module = ["inferna._native", "inferna._native.*"]
+follow_imports = "skip"
 
 # Modules that subclass nanobind-bound classes (e.g. SDImage extends
-# _sd_native.SDImage, EmbeddedServer constructs _httplib.Server).
+# inferna._native.sd.SDImage).
 # nanobind extensions don't ship .pyi stubs, so mypy sees them as Any
 # and the subclasses + every method call against them lights up under
 # strict mode. Relax the four strict-mode checks that fire purely
@@ -137,7 +129,6 @@ disallow_subclassing_any = false
 module = [
     "inferna.sd.stable_diffusion",
     "inferna.sd.__main__",
-    "inferna.llama.server.embedded",
 ]
 disallow_subclassing_any = false
 disallow_untyped_calls = false
@@ -181,8 +172,8 @@ dev = [
     # needs the manylinux_2_28 image, not a version pin.
     "numpy>=1.24.4,<2.3 ; python_version < '3.14'",
     "numpy>=1.24.4 ; python_version >= '3.14'",
+    "pydantic>=2.12.5",  # optional response_format=BaseModel support (tests/test_structured.py)
     "requests>=2.33.1",
-    "langchain>=1.2.17",
     "twine>=6.2.0",
     "mkdocs>=1.6.1",
     "mkdocs-material>=9.6.0",

@@ -10,11 +10,11 @@ from pathlib import Path
 
 import pytest
 
-from inferna.sd import _sd_native as N
+from inferna._native import sd as N
 
 ROOT = Path(__file__).resolve().parent.parent
 HEADER = ROOT / "thirdparty" / "stable-diffusion.cpp" / "include" / "stable-diffusion.h"
-NATIVE_SOURCES = sorted((ROOT / "src" / "inferna" / "sd").rglob("*.[ch]pp"))
+NATIVE_SOURCES = sorted((ROOT / "src" / "inferna" / "_native" / "sd").rglob("*.[ch]pp"))
 
 pytestmark = pytest.mark.skipif(not HEADER.exists(), reason="stable-diffusion.cpp headers not built")
 
@@ -80,6 +80,7 @@ def _enums() -> dict:
 
 @pytest.fixture(scope="module")
 def native_source() -> str:
+    assert NATIVE_SOURCES, "no binding sources found"
     return "".join(_strip_c(p.read_text(errors="ignore")) for p in NATIVE_SOURCES)
 
 
@@ -101,6 +102,6 @@ def test_known_unwrapped_is_current(native_source):
 def test_enum_matches_header(name):
     values = _enums()[name]
     missing = sorted(k for k in values if k not in N.ENUMS)
-    assert not missing, f"{name}: not in _sd_native.ENUMS: {missing}"
+    assert not missing, f"{name}: not in inferna._native.sd.ENUMS: {missing}"
     wrong = {k: (N.ENUMS[k], v) for k, v in values.items() if N.ENUMS[k] != v}
     assert not wrong, f"{name}: (exported, header) values differ: {wrong}"

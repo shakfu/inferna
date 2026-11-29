@@ -63,7 +63,7 @@ endif
 # =============================================================================
 # Primary targets
 # =============================================================================
-.PHONY: all build build-dynamic xcframework setup sync dev dev-abi3 lean reset remake reset-webui fetch-webui fetch-webui-latest
+.PHONY: all build build-dynamic xcframework setup sync dev dev-abi3 lean reset remake
 
 all: build
 
@@ -98,22 +98,6 @@ xcframework:
 
 remake: reset build test
 
-# Refresh the committed, gzipped web UI snapshot under
-# src/inferna/llama/server/assets/webui/. As of llama.cpp b9352 the UI is no
-# longer shipped in the source tree; these targets download the prebuilt
-# SvelteKit bundle from the ggml-org/llama-ui Hugging Face bucket, gzip it, and
-# commit it (plus a VERSION marker). Run on llama.cpp bumps.
-#   fetch-webui          -> pinned LLAMACPP_WEBUI_VERSION (falls back to latest)
-#   fetch-webui-latest   -> always the bucket's 'latest'
-fetch-webui:
-	@$(SYSTEM_PYTHON) scripts/manage.py fetch_webui
-
-fetch-webui-latest:
-	@$(SYSTEM_PYTHON) scripts/manage.py fetch_webui --webui-version latest
-
-# Back-compat alias for the old name.
-reset-webui: fetch-webui
-
 # =============================================================================
 # Wheel and distribution
 # =============================================================================
@@ -142,6 +126,15 @@ build-wheel: $(LIBLAMMA)
 
 check:
 	@uv run twine check dist/*.whl
+	@for whl in dist/*.whl; do \
+		case "$$whl" in \
+			*-macosx_11_0_*|*-manylinux*|*-win_*) ;; \
+			*) echo "ERROR: $$whl is not a repaired CI wheel (expected macosx_11_0, manylinux or win)"; \
+			   echo "A local build targets this machine's macOS and is not delocated; publish the CI artifacts."; \
+			   exit 1 ;; \
+		esac; \
+	done
+	@echo "OK: all wheels in dist/ are repaired CI wheels"
 
 publish: check
 	@uv run twine upload dist/*.whl
@@ -152,11 +145,19 @@ publish-test: check
 # =============================================================================
 # Testing
 # =============================================================================
-.PHONY: test test-durations test-fast test-slow test-verbose coverage memray leaks
+.PHONY: test test-ft test-durations test-fast test-slow test-verbose coverage memray leaks
 
 # Full suite — every test
 test:
 	@uv run pytest
+
+# Full suite on free-threaded CPython 3.14t, in .venv-ft. A regular (not
+# editable) install: pythonpath=tests keeps src/inferna/_native, the C++
+# sources, from shadowing the built extension.
+FT_ENV := UV_PROJECT_ENVIRONMENT=.venv-ft
+test-ft:
+	@$(FT_ENV) uv sync --python 3.14t --no-editable --reinstall-package inferna
+	@$(FT_ENV) uv run --python 3.14t --no-sync pytest -o pythonpath=tests
 
 test-durations:
 	@uv run pytest --durations=50 --durations-min=1.0
@@ -389,25 +390,25 @@ build-cpu-dynamic: clean
 	@$(_CPU_ONLY) $(SYSTEM_PYTHON) scripts/manage.py build --all --dynamic
 
 build-metal-dynamic: clean
-	@GGML_METAL=1 SD_USE_VENDORED_GGML=0 $(SYSTEM_PYTHON) scripts/manage.py build --all --dynamic
+	@GGML_METAL=1 $(SYSTEM_PYTHON) scripts/manage.py build --all --dynamic
 
 build-cuda-dynamic: clean
-	@GGML_CUDA=1 SD_USE_VENDORED_GGML=0 CMAKE_CUDA_ARCHITECTURES=$${CMAKE_CUDA_ARCHITECTURES:-native} $(SYSTEM_PYTHON) scripts/manage.py build --all --dynamic
+	@GGML_CUDA=1 CMAKE_CUDA_ARCHITECTURES=$${CMAKE_CUDA_ARCHITECTURES:-native} $(SYSTEM_PYTHON) scripts/manage.py build --all --dynamic
 
 build-vulkan-dynamic: clean
-	@GGML_VULKAN=1 SD_USE_VENDORED_GGML=0 $(SYSTEM_PYTHON) scripts/manage.py build --all --dynamic
+	@GGML_VULKAN=1 $(SYSTEM_PYTHON) scripts/manage.py build --all --dynamic
 
 build-sycl-dynamic: clean
-	@GGML_SYCL=1 SD_USE_VENDORED_GGML=0 $(SYSTEM_PYTHON) scripts/manage.py build --all --dynamic
+	@GGML_SYCL=1 $(SYSTEM_PYTHON) scripts/manage.py build --all --dynamic
 
 build-hip-dynamic: clean
-	@GGML_HIP=1 SD_USE_VENDORED_GGML=0 $(SYSTEM_PYTHON) scripts/manage.py build --all --dynamic
+	@GGML_HIP=1 $(SYSTEM_PYTHON) scripts/manage.py build --all --dynamic
 
 build-opencl-dynamic: clean
-	@GGML_OPENCL=1 SD_USE_VENDORED_GGML=0 $(SYSTEM_PYTHON) scripts/manage.py build --all --dynamic
+	@GGML_OPENCL=1 $(SYSTEM_PYTHON) scripts/manage.py build --all --dynamic
 
 # Per-backend wheel targets. Thin wrappers around `manage.py wheel_build`,
-# which owns the env-var contract (GGML_*, WITH_DYLIB, SD_USE_VENDORED_GGML,
+# which owns the env-var contract (GGML_*, WITH_DYLIB,
 # CMAKE_CUDA_ARCHITECTURES) and the deps-build / uv-build / wheel-repair
 # pipeline. Windows users without `make` can invoke manage.py directly:
 #     python scripts/manage.py wheel_build --backend cuda --dynamic --abi3
@@ -447,12 +448,9 @@ wheel-repair:
 	@$(SYSTEM_PYTHON) scripts/manage.py wheel_repair --backend "$(BACKEND)"
 
 # =============================================================================
-# CLI and server tests
+# CLI tests
 # =============================================================================
-.PHONY: cli test-cli test-chat test-server webui test-tts test-whisper
-
-# Port for the `webui` target; override with `make webui PORT=9090`.
-PORT ?= 8080
+.PHONY: cli test-cli test-chat test-tts test-whisper
 
 cli:
 	@$(LLAMACPP)/bin/llama-cli -n 32 -no-cnv -lv 0 \
@@ -467,17 +465,6 @@ test-cli:
 
 test-chat:
 	@uv run python -m inferna chat -m $(MODEL) -c 32 -ngl 99
-
-test-server:
-	@uv run python -m inferna server \
-		-m $(MODEL)
-
-# Run the embedded server with the browser web UI enabled, then open
-# http://localhost:$(PORT)/ . Override the model with `make webui MODEL=path`
-# and the port with `make webui PORT=9090`.
-webui: $(MODEL)
-	@echo "Web UI at http://localhost:$(PORT)/  (Ctrl-C to stop)"
-	@uv run python -m inferna server -m $(MODEL) --port $(PORT) -w
 
 test-tts:
 	@uv run python -m inferna tts \

@@ -12,7 +12,7 @@ The llama.cpp integration provides multiple layers of API access:
 
 - **Batch Processing**: 3-10x throughput improvements for bulk workloads
 
-- **Server Implementations**: OpenAI-compatible REST APIs via EmbeddedServer or PythonServer
+- **Server Launcher**: `LlamaServer` starts and manages the upstream `llama-server` binary
 
 - **Advanced Features**: Speculative decoding (2-3x speedup), context caching, GGUF manipulation
 
@@ -46,18 +46,6 @@ Image generation supports multiple model architectures:
 
 Key parameters include `sample_steps`, `cfg_scale`, `sample_method`, and `scheduler`.
 
-## Agent Framework
-
-Three agent architectures for different reliability requirements:
-
-| Agent | Use Case | Key Feature |
-|-------|----------|-------------|
-| ReActAgent | General-purpose | Natural reasoning trace |
-| ConstrainedAgent | Smaller models | Grammar-enforced JSON output |
-| ContractAgent | Critical applications | Runtime pre/post conditions |
-
-Tools are defined with the `@tool` decorator. Contracts use `@pre`, `@post`, and `contract_assert()`.
-
 ## Best Practices
 
 1. **Reuse model instances** - Load once, generate many times
@@ -67,8 +55,6 @@ Tools are defined with the `@tool` decorator. Contracts use `@pre`, `@post`, and
 3. **Stream long outputs** - Better user experience for verbose responses
 
 4. **Use batch processing** - Significant throughput gains for multiple prompts
-
-5. **Choose the right agent** - ConstrainedAgent for reliability, ReActAgent for flexibility
 
 ## Next Steps
 

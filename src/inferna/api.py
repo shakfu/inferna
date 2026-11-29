@@ -46,7 +46,6 @@ import math
 import signal
 import threading
 from typing import (
-    TYPE_CHECKING,
     AsyncIterator,
     Iterator,
     Optional,
@@ -59,8 +58,6 @@ from typing import (
     cast,
 )
 
-if TYPE_CHECKING:
-    from .agents.mcp import McpResource, McpTool
 from dataclasses import dataclass, field
 import logging
 import time
@@ -103,13 +100,6 @@ from ._internal.chat_template import (
 from ._internal.chat_template import (
     get_template as _get_chat_template,
 )
-from ._internal.function_calling import (
-    CompiledToolResult,
-    ToolCall,
-    compile_tools,
-)
-from ._internal.mcp_facade import MCPFacade
-from ._internal.response_cache import ResponseCache, ResponseCacheInfo, make_cache_key
 from ._internal.structured import CompiledResponseFormat, compile_response_format
 from .llama.llama_cpp import (
     LlamaAdapterLora,
@@ -451,11 +441,6 @@ class Response:
     # a populated pydantic model instance for ``BaseModel`` schemas).
     # ``None`` for plain (unconstrained) generation.
     parsed: Optional[Any] = None
-    # Populated when the call passed ``tools=``: the tool calls the
-    # model produced (length 1 when ``tool_choice`` forced a call;
-    # length 0 in ``auto`` mode if the model chose to answer in text).
-    # ``None`` when ``tools=`` was not supplied.
-    tool_calls: Optional[List[ToolCall]] = None
     # Populated when the call passed ``logprobs=True``: one entry per
     # generated token, in order. Each entry carries the sampled
     # token's raw-logit logprob plus (when ``top_logprobs > 0``) the
@@ -558,12 +543,6 @@ class Response:
         return json.dumps(self.to_dict(), indent=indent)
 
 
-# ResponseCacheInfo and the cache implementation now live in
-# ``inferna._internal.response_cache``. They are re-imported above so
-# the public name ``ResponseCacheInfo`` remains importable from
-# ``inferna.api`` for backwards compatibility.
-
-
 class _SigintHandle:
     """Restorer returned by ``LLM.install_sigint_handler()``.
 
@@ -634,8 +613,6 @@ class LLM:
         model_path: str,
         config: Optional[GenerationConfig] = None,
         verbose: bool = False,
-        cache_size: int = 0,
-        cache_ttl: Optional[float] = None,
         **kwargs: Any,
     ) -> None:
         """
@@ -645,8 +622,6 @@ class LLM:
             model_path: Path to GGUF model file
             config: Generation configuration (uses defaults if None)
             verbose: Print detailed information during generation
-            cache_size: Maximum number of responses to cache (0 = disabled)
-            cache_ttl: Cache time-to-live in seconds (None = no expiration)
             **kwargs: Per-field overrides on top of ``config``.
                 Merge semantics are a **shallow per-field override**:
                 kwargs replace matching fields on a copy of ``config``,
@@ -670,9 +645,6 @@ class LLM:
             >>>
             >>> # Config with overrides
             >>> llm = LLM("model.gguf", config=config, temperature=0.5)
-            >>>
-            >>> # With response caching
-            >>> llm = LLM("model.gguf", cache_size=100, cache_ttl=3600)
         """
         self.model_path = model_path
         self.verbose = verbose
@@ -703,11 +675,6 @@ class LLM:
         # long-running ``llama_decode`` (e.g. during prompt prefill on a
         # large context) without waiting for the next token boundary.
         self._cancel_event = threading.Event()
-
-        # Initialize response cache
-        self._cache: Optional[ResponseCache] = None
-        if cache_size > 0:
-            self._cache = ResponseCache(cache_size, cache_ttl)
 
         from .utils.validation import validate_gguf_file
 
@@ -780,10 +747,6 @@ class LLM:
         # recreation (size grew), on close, and whenever LoRA state
         # changes (a different adapter set produces different KV).
         self._kv_seq_tokens: List[int] = []
-
-        # MCP client is created lazily on the first add_mcp_server() call so
-        # callers who never use MCP pay no import or connection cost.
-        self._mcp = MCPFacade()
 
         # LoRA adapters currently applied to the generation context. The list
         # is the source of truth across context recreations: ``_ensure_context``
@@ -868,13 +831,6 @@ class LLM:
         # attached, matching the freshly-loaded-LLM contract.
         if getattr(self, "_loras", None):
             self._loras = []
-
-        # Disconnect any MCP servers the caller attached. The facade
-        # handles the best-effort teardown (errors are logged, not
-        # raised) so a flaky remote server can't block local cleanup.
-        mcp = getattr(self, "_mcp", None)
-        if mcp is not None:
-            mcp.close()
 
         self._closed = True
 
@@ -1098,7 +1054,7 @@ class LLM:
 
         Pooling is performed in Python over the per-token hidden states
         returned by ``llama_get_embeddings``. This matches the strategy
-        in :class:`inferna.rag.Embedder` and avoids relying on
+        in :class:`inferna.embedder.Embedder` and avoids relying on
         llama.cpp's internal pooling, which has historically been
         unreliable for some generative-model architectures used in
         embedding mode.
@@ -1228,40 +1184,6 @@ class LLM:
         self._embed_ctx = ctx
         self._embed_n_ctx = ctx_params.n_ctx
         return ctx
-
-    @property
-    def cache_enabled(self) -> bool:
-        """Return True if response caching is enabled."""
-        return self._cache is not None
-
-    def cache_info(self) -> Optional[ResponseCacheInfo]:
-        """
-        Return cache statistics.
-
-        Returns:
-            ResponseCacheInfo with hits, misses, maxsize, currsize, ttl.
-            Returns None if caching is disabled.
-        """
-        if self._cache is None:
-            return None
-        return self._cache.info()
-
-    def cache_clear(self) -> None:
-        """
-        Clear all cached responses and reset cache statistics.
-
-        Does nothing if caching is disabled.
-        """
-        if self._cache is not None:
-            self._cache.clear()
-
-    def _make_cache_key(self, prompt: str, config: GenerationConfig) -> Optional[str]:
-        """Thin wrapper around :func:`make_cache_key`.
-
-        Kept as a method so subclasses / tests can monkeypatch it; the
-        actual key derivation lives in ``_internal/response_cache.py``.
-        """
-        return make_cache_key(prompt, config, random_seed_sentinel=LLAMA_DEFAULT_SEED)
 
     def _ensure_context(self, prompt_length: int, config: GenerationConfig) -> LlamaContext:
         """
@@ -1478,8 +1400,6 @@ class LLM:
         stream: bool = False,
         on_token: Optional[Callable[[str], None]] = None,
         response_format: Optional[Any] = None,
-        tools: Optional[List[Dict[str, Any]]] = None,
-        tool_choice: Union[str, Dict[str, Any]] = "auto",
         logprobs: bool = False,
         top_logprobs: int = 0,
     ) -> Union[Response, Iterator[str]]:
@@ -1497,17 +1417,6 @@ class LLM:
                 or a pydantic ``BaseModel`` subclass directly. When
                 supplied, generation is grammar-constrained and the
                 resulting text is parsed onto ``Response.parsed``.
-            tools: Optional OpenAI-shaped tool list (``[{"type": "function",
-                "function": {"name": ..., "parameters": ...}}, ...]``).
-                When supplied, generation is grammar-constrained to a
-                tool-call envelope and ``Response.tool_calls`` is
-                populated. Mutually exclusive with ``response_format``.
-            tool_choice: ``"required"`` (must call a tool, default when
-                ``tools`` is set unless ``"auto"`` is requested), ``"auto"``
-                (model picks tool vs. plain content), ``"none"`` (forbid;
-                callers should just omit ``tools``), or
-                ``{"type": "function", "function": {"name": "x"}}``
-                (constrain to one specific tool).
             logprobs: If ``True``, attach a ``Response.logprobs`` list
                 with one ``TokenLogprob`` per generated token. The
                 logprob is the log-softmax of the raw model logits at
@@ -1521,14 +1430,6 @@ class LLM:
             Response object (if stream=False) or iterator of text chunks (if stream=True).
             The Response object can be used as a string due to __str__ implementation.
         """
-        if tools is not None and response_format is not None:
-            raise ValueError("tools= and response_format= are mutually exclusive")
-        if tools is not None and stream:
-            # Tool-call streaming would need to assemble JSON chunks
-            # before validation; the OpenAI streaming protocol handles
-            # this by emitting incremental ``arguments`` deltas. Keep
-            # the surface narrow for now.
-            raise NotImplementedError("stream=True with tools= is not supported yet")
         if top_logprobs < 0:
             raise ValueError(f"top_logprobs must be >= 0, got {top_logprobs}")
         if top_logprobs > 0:
@@ -1555,8 +1456,6 @@ class LLM:
                 config,
                 on_token,
                 response_format=response_format,
-                tools=tools,
-                tool_choice=tool_choice,
                 logprobs=logprobs,
                 top_logprobs=top_logprobs,
             )
@@ -1569,44 +1468,14 @@ class LLM:
         config: Optional[GenerationConfig] = None,
         on_token: Optional[Callable[[str], None]] = None,
         response_format: Optional[Any] = None,
-        tools: Optional[List[Dict[str, Any]]] = None,
-        tool_choice: Union[str, Dict[str, Any]] = "auto",
         logprobs: bool = False,
         top_logprobs: int = 0,
     ) -> Response:
         """Non-streaming generation returning Response object."""
         config = config or self.config
 
-        # Compile the structured-output / tool-call spec up front so a
-        # malformed schema raises before we touch the GPU. ``tools=`` and
-        # ``response_format=`` share the same compiled-grammar surface
-        # so only one pipeline lights up at a time (mutual exclusion is
-        # enforced by ``__call__``).
-        compiled: Optional[CompiledResponseFormat]
-        if tools is not None:
-            compiled = compile_tools(tools, tool_choice)
-            using_tools = True
-        else:
-            compiled = compile_response_format(response_format)
-            using_tools = False
-
-        # Check cache first (only when no on_token callback and no
-        # response_format / tools / logprobs -- structured outputs bypass
-        # caching since the cache key would have to include the schema
-        # and pydantic validators don't reliably round-trip through
-        # pickle; logprobs bypass caching because the cached Response
-        # would have stale per-token records that don't reflect the
-        # caller's current top_logprobs setting).
-        cache_key: Optional[str] = None
-        cache = self._cache
-        if cache is not None and on_token is None and compiled is None and not logprobs:
-            cache_key = self._make_cache_key(prompt, config)
-            if cache_key is not None:
-                cached = cache.get(cache_key)
-                if cached is not None:
-                    if self.verbose:
-                        print("Cache hit")
-                    return cast(Response, cached)
+        # Compile up front so a malformed schema raises before the model runs.
+        compiled = compile_response_format(response_format)
 
         start_time = time.time()
 
@@ -1645,48 +1514,22 @@ class LLM:
             tokens_per_second=n_generated / total_time if total_time > 0 else 0.0,
         )
 
-        # Route the validator's output. For ``tools=`` the result is a
-        # CompiledToolResult which fans out across both Response.text
-        # (auto-mode 'content' branch) and Response.tool_calls; for
-        # ``response_format=`` it's a plain dict / pydantic instance
-        # that lands on Response.parsed.
         parsed: Optional[Any] = None
-        tool_calls: Optional[List[ToolCall]] = None
-        final_text = text
         if compiled is not None:
             try:
-                validated = compiled.validator(text)
+                parsed = compiled.validator(text)
             except ValueError:
-                # Grammar guarantees structural validity, but the model
-                # can still hit max_tokens mid-structure. Surface that
-                # via Response.parsed=None / tool_calls=None rather
-                # than raising; caller decides whether to retry.
-                validated = None
-            if using_tools:
-                if isinstance(validated, CompiledToolResult):
-                    tool_calls = validated.tool_calls
-                    if validated.content is not None:
-                        final_text = validated.content
-                else:
-                    tool_calls = []
-            else:
-                parsed = validated
+                # The grammar fixes the structure, but max_tokens can cut it off.
+                parsed = None
 
-        response = Response(
-            text=final_text,
+        return Response(
+            text=text,
             stats=stats,
             finish_reason="stop",
             model=self.model_path,
             parsed=parsed,
-            tool_calls=tool_calls,
             logprobs=logprobs_sink,
         )
-
-        # Store in cache if enabled
-        if cache_key is not None and cache is not None:
-            cache.put(cache_key, response)
-
-        return response
 
     def _generate_stream(
         self,
@@ -2093,151 +1936,6 @@ class LLM:
     def get_chat_template(self, template_name: Optional[str] = None) -> str:
         """Return the chat template string for ``template_name`` (or the model's default)."""
         return _get_chat_template(self.model, template_name)
-
-    # ------------------------------------------------------------------
-    # MCP client surface
-    #
-    # Lifts the transports in ``inferna.agents.mcp`` onto the high-level
-    # LLM API so non-agent callers can attach MCP servers without going
-    # through the agent framework. The McpClient is created lazily on the
-    # first add_mcp_server() call and torn down in close().
-    # ------------------------------------------------------------------
-
-    # MCP delegations (logic lives in inferna._internal.mcp_facade.MCPFacade).
-
-    def add_mcp_server(
-        self,
-        name: str,
-        *,
-        command: Optional[str] = None,
-        args: Optional[List[str]] = None,
-        env: Optional[Dict[str, str]] = None,
-        cwd: Optional[str] = None,
-        url: Optional[str] = None,
-        headers: Optional[Dict[str, str]] = None,
-        transport: Optional[Any] = None,
-        request_timeout: Optional[float] = None,
-        shutdown_timeout: Optional[float] = None,
-    ) -> None:
-        """Attach an MCP server and connect immediately.
-
-        Transport is inferred when ``transport`` is omitted: ``command``
-        => stdio, ``url`` => http. Tools are namespaced as
-        ``"<name>/<tool>"`` so identically named tools from different
-        servers stay distinguishable.
-        """
-        self._mcp.add_server(
-            name,
-            command=command,
-            args=args,
-            env=env,
-            cwd=cwd,
-            url=url,
-            headers=headers,
-            transport=transport,
-            request_timeout=request_timeout,
-            shutdown_timeout=shutdown_timeout,
-        )
-
-    def remove_mcp_server(self, name: str) -> None:
-        """Disconnect and forget an MCP server by name."""
-        self._mcp.remove_server(name)
-
-    def list_mcp_tools(self) -> List["McpTool"]:
-        """Return all discovered MCP tools as ``McpTool`` instances."""
-        return self._mcp.list_tools()
-
-    def list_mcp_resources(self) -> List["McpResource"]:
-        """Return all discovered MCP resources as ``McpResource`` instances."""
-        return self._mcp.list_resources()
-
-    def call_mcp_tool(self, name: str, arguments: Dict[str, Any]) -> Any:
-        """Invoke an MCP tool by full ``"server/tool"`` name.
-
-        Useful when the caller wants explicit control over the tool loop
-        rather than handing dispatch to ``chat_with_tools``.
-        """
-        return self._mcp.call_tool(name, arguments)
-
-    def read_mcp_resource(self, uri: str) -> str:
-        """Read the contents of an MCP resource by URI."""
-        return self._mcp.read_resource(uri)
-
-    def chat_with_tools(
-        self,
-        messages: List[Dict[str, str]],
-        *,
-        tools: Optional[List[Any]] = None,
-        use_mcp: bool = True,
-        max_iterations: int = 8,
-        verbose: bool = False,
-        system_prompt: Optional[str] = None,
-        generation_config: Optional[GenerationConfig] = None,
-    ) -> str:
-        """Run a tool-calling loop over chat messages.
-
-        Built on top of ``ReActAgent``: the agent prompt is text-based, so
-        this works on any GGUF without requiring a model trained for
-        OpenAI-style structured tool calls. MCP tools attached via
-        ``add_mcp_server()`` are merged with caller-supplied ``tools``
-        unless ``use_mcp=False``.
-
-        The last user message is treated as the agent task; any system
-        message becomes the agent's system prompt unless ``system_prompt``
-        is given explicitly. Multi-turn conversation history beyond a
-        single user turn is not yet plumbed through -- the ReAct loop
-        operates one task at a time.
-
-        Args:
-            messages: List of ``{"role": ..., "content": ...}`` dicts.
-            tools: Additional inferna ``Tool`` instances to expose alongside
-                MCP tools.
-            use_mcp: When True (default), include all MCP tools from
-                attached servers.
-            max_iterations: Maximum thought/action cycles.
-            verbose: Print agent reasoning to stdout.
-            system_prompt: Override the system prompt. If None and the
-                messages contain a leading system message, that content is
-                used.
-            generation_config: Override generation config for the loop.
-
-        Returns:
-            The agent's final answer string.
-        """
-        from .agents.react import ReActAgent
-
-        # Resolve task and system prompt from the messages list.
-        task: Optional[str] = None
-        for msg in reversed(messages):
-            if msg.get("role") == "user":
-                task = str(msg.get("content", ""))
-                break
-        if task is None:
-            raise ValueError("chat_with_tools requires at least one user message")
-
-        if system_prompt is None:
-            for msg in messages:
-                if msg.get("role") == "system":
-                    system_prompt = str(msg.get("content", ""))
-                    break
-
-        merged_tools: List[Any] = list(tools) if tools else []
-        if use_mcp:
-            merged_tools.extend(self._mcp.get_tools_for_agent())
-
-        agent = ReActAgent(
-            llm=self,
-            tools=merged_tools,
-            system_prompt=system_prompt,
-            max_iterations=max_iterations,
-            verbose=verbose,
-            generation_config=generation_config,
-        )
-        result = agent.run(task)
-        # AgentResult.answer is always a str; the hasattr guard is
-        # defensive against future changes to the agent return type.
-        answer = getattr(result, "answer", None)
-        return str(answer) if answer is not None else str(result)
 
 
 # Convenience functions

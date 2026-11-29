@@ -9,7 +9,7 @@ Complete reference for all inferna command-line interfaces.
 | `inferna <command>` | Unified CLI (recommended) |
 | `python -m inferna.<module>` | Direct sub-module invocation |
 
-The unified CLI delegates to sub-module CLIs for `server`, `transcribe`, `tts`, `sd`, `agent`, and `memory`. The high-level commands (`generate`, `chat`, `embed`, `rag`) are implemented directly in the unified CLI using the Python API.
+The unified CLI delegates to sub-module CLIs for `transcribe`, `tts`, `sd`, and `memory`. The high-level commands (`generate`, `chat`, `embed`) are implemented directly in the unified CLI using the Python API.
 
 ---
 
@@ -109,128 +109,6 @@ inferna embed -m models/bge-small.gguf --similarity "machine learning" -f corpus
 | `--dim` | flag | | Print embedding dimensions and exit |
 | `--similarity` | string | | Rank texts by similarity to this query |
 | `--threshold` | float | 0.0 | Minimum similarity score to display |
-
----
-
-## inferna rag
-
-Retrieval-augmented generation over local documents.
-
-```bash
-# Single query, ephemeral in-memory index (default)
-inferna rag -m models/llama.gguf -e models/bge-small.gguf \
-    -d docs/ -p "How do I configure X?" --stream
-
-# Interactive mode (omit -p)
-inferna rag -m models/llama.gguf -e models/bge-small.gguf \
-    -f guide.md -f faq.md --sources
-
-# With system instruction and retrieval tuning
-inferna rag -m models/llama.gguf -e models/bge-small.gguf \
-    -d docs/ -s "Answer in one paragraph" -k 3 --threshold 0.4
-```
-
-### Persistent index (`--db`)
-
-By default the vector index is held in memory and rebuilt on every run. For corpora large enough that re-embedding is expensive, pass `--db PATH` to persist the index to a SQLite file and reuse it on subsequent runs:
-
-```bash
-# First run: index the corpus into a file
-inferna rag -m models/llama.gguf -e models/bge-small.gguf \
-    -f docs/corpus.txt --db ./rag.db
-
-# Subsequent runs: reuse the index, no -f needed
-inferna rag -m models/llama.gguf -e models/bge-small.gguf \
-    --db ./rag.db
-
-# Append more files to the existing index
-inferna rag -m models/llama.gguf -e models/bge-small.gguf \
-    -f docs/new.txt --db ./rag.db
-
-# Rebuild from scratch (e.g. after switching embedding model)
-inferna rag -m models/llama.gguf -e models/bge-small.gguf \
-    -f docs/corpus.txt --db ./rag.db --rebuild
-```
-
-The DB records the embedding model fingerprint (basename + file size), chunk size, and chunk overlap when it's first created. Reopening with a different embedding model, vector metric, or chunking config raises a clear error rather than silently producing wrong rankings — pass `--rebuild` to recreate the index against the new config.
-
-### Corpus deduplication (automatic)
-
-Each indexed file is hashed (md5 of its raw bytes) and the hash is recorded in the DB's `embeddings_sources` table. Re-running with the same `-f` files is a no-op on the indexing side — the files are silently skipped and the user goes straight to query mode. The status line surfaces the skip count:
-
-```bash
-$ inferna rag -m ... -e ... -f corpus.txt --db ./rag.db
-128 chunks indexed -> ./rag.db                          # first run
-
-$ inferna rag -m ... -e ... -f corpus.txt --db ./rag.db
-reusing 128 chunks from ./rag.db (1 unchanged)          # second run, dedup fired
-
-$ inferna rag -m ... -e ... -f corpus.txt -f new.txt --db ./rag.db
-3 new chunks appended to ./rag.db (128 existing, 131 total) (1 unchanged)
-```
-
-Editing a file in place (same basename, different content) is detected as a hash mismatch and refused with a clear error message — rename the file (treat it as a new source) or use `--rebuild` to recreate the whole index from the new content. This prevents the index from silently ending up with two versions of the same logical source.
-
-`add_texts` (the directory-loading path used by `-d`) deduplicates the same way, using a `text:<hash-prefix>` synthetic label since text strings don't have a meaningful name.
-
-| Flag | Type | Default | Description |
-|------|------|---------|-------------|
-| `-m, --model` | string | (required) | Path to GGUF generation model |
-| `-e, --embedding-model` | string | (required) | Path to GGUF embedding model |
-| `-f, --file` | string | | File to index (repeatable) |
-| `-d, --dir` | string | | Directory to index (repeatable) |
-| `--glob` | string | `**/*` | Glob pattern for directory loading |
-| `-p, --prompt` | string | | Single query (omit for interactive) |
-| `-s, --system` | string | | System instruction (system prompt in chat mode) |
-| `-n, --max-tokens` | int | 512 | Maximum tokens to generate |
-| `--temperature` | float | 0.8 | Sampling temperature |
-| `-k, --top-k` | int | 5 | Number of chunks to retrieve |
-| `--threshold` | float | (none) | Minimum similarity threshold |
-| `-ngl, --n-gpu-layers` | int | -1 | GPU layers to offload (-1 = all) |
-| `--stream` | flag | | Stream output tokens |
-| `--sources` | flag | | Show source chunks with similarity scores |
-| `--db` | string | (none) | Path to persistent SQLite vector store |
-| `--rebuild` | flag | | Delete `--db` and recreate from `-f`/`-d` |
-| `--no-chat-template` | flag | | Use raw-completion path instead of chat template |
-| `--show-think` | flag | | Show `<think>` reasoning blocks (default: stripped) |
-| `--repetition-threshold` | int | 2 | Stop generation after n-gram repeats this many times (0 disables) |
-| `--repetition-ngram` | int | 5 | Word-level n-gram length for repetition detection |
-| `--repetition-window` | int | 300 | Number of recent words tracked by the repetition detector |
-
-At least one document source (`-f`/`-d`) **or** an existing `--db` is required.
-
----
-
-## inferna server
-
-Start an OpenAI-compatible HTTP server. **API only by default** — pass `-w`/`--webui` to also mount the browser chat UI at `GET /`.
-
-**Also**: `python -m inferna.llama.server`
-
-```bash
-inferna server -m models/llama.gguf                                   # API only
-inferna server -m models/llama.gguf -w                                # API + browser UI at http://127.0.0.1:8080/
-inferna server -m models/llama.gguf --port 9090 --server-type python  # pure-Python backend (no webui)
-inferna server -m models/llama.gguf --model-alias my-llama --n-parallel 4
-```
-
-| Flag | Type | Default | Description |
-|------|------|---------|-------------|
-| `-m, --model` | string | (required) | Path to GGUF model |
-| `--host` | string | 127.0.0.1 | Host to bind to (use `0.0.0.0` for LAN) |
-| `--port` | int | 8080 | Port to listen on |
-| `--api-key` | string | (none) | Require `Authorization: Bearer <key>` on all routes except `/health` and webui files |
-| `--api-key-file` | path | (none) | Read the key from a one-line file, keeping it out of the process list |
-| `--ctx-size` | int | 2048 | Context window size |
-| `--gpu-layers` | int | -1 | GPU layers to offload (-1 = all) |
-| `--n-parallel` | int | 1 | Number of parallel processing slots |
-| `--model-alias` | string | (filename stem) | Identifier shown in `/v1/models[].id` (and the web UI's "Model" field when `-w` is set) |
-| `--server-type` | choice | embedded | Server implementation: `embedded` (in-process cpp-httplib) or `python` (pure-Python `http.server`). `python` never serves the webui regardless of `-w` |
-| `-w, --webui` | flag | off | Mount the browser webui at `/`, plus the supporting routes `/bundle.{css,js}`, `/loading.html`, `/props`, `/slots`, `/metrics`. Embedded backend only |
-
-Each slot uses physical cores divided by `--n-parallel` as its thread count.
-
-See [Server Usage Examples](server_usage_examples.md) for the full endpoint surface and SSE streaming details.
 
 ---
 
@@ -425,8 +303,8 @@ All generation subcommands (`txt2img`, `img2img`, `inpaint`, `controlnet`) share
 | `-p, --prompt` | string | (required) | Text prompt |
 | `-n, --negative` | string | | Negative prompt |
 | `-o, --output` | string | output.png | Output path |
-| `-W, --width` | int | 512 | Image width |
-| `-H, --height` | int | 512 | Image height |
+| `-W, --width` | int | 512 | Image width; img2img, inpaint and controlnet default to the input image's |
+| `-H, --height` | int | 512 | Image height; as `--width` |
 | `--steps` | int | 20 | Sampling steps |
 | `--cfg-scale` | float | 7.0 | Classifier-free guidance scale |
 | `-s, --seed` | int | -1 | Random seed (-1 = random) |
@@ -478,10 +356,6 @@ All generation subcommands (`txt2img`, `img2img`, `inpaint`, `controlnet`) share
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
 | `--slg-scale` | float | 0.0 | Skip layer guidance scale (0=disabled, 2.5 good for SD3.5) |
-| `--skip-layer-start` | float | 0.01 | SLG enabling point |
-| `--skip-layer-end` | float | 0.2 | SLG disabling point |
-| `--guidance` | float | | Distilled guidance scale (for FLUX) |
-| `--img-cfg-scale` | float | | Image CFG scale (inpaint / instruct-pix2pix) |
 
 ### Memory Options
 
@@ -565,71 +439,6 @@ inferna sd info
 ```
 
 No arguments. Prints stable-diffusion.cpp system info and available backends.
-
----
-
-## inferna agent
-
-Agent framework CLI.
-
-**Also**: `python -m inferna.agents.cli`
-
-### Subcommands
-
-#### run
-
-Run a ReAct agent with optional tools.
-
-```bash
-inferna agent run -m models/llama.gguf -p "What is 25 * 4?"
-inferna agent run -m models/llama.gguf -f task.txt --enable-shell
-```
-
-| Flag | Type | Default | Description |
-|------|------|---------|-------------|
-| `-m, --model` | string | (required) | Path to GGUF model |
-| `-p, --prompt` | string | | Prompt to run |
-| `-f, --prompt-file` | string | | File containing the prompt |
-| `--system-prompt` | string | | Custom system prompt |
-| `--max-iterations` | int | 10 | Maximum agent iterations |
-| `--enable-shell` | flag | | Enable shell command tool |
-| `-v, --verbose` | flag | | Verbose output |
-
-#### acp
-
-Run an agent with MCP (Model Context Protocol) servers.
-
-```bash
-inferna agent acp -m models/llama.gguf --mcp-stdio "calc:python:calc_server.py"
-inferna agent acp -m models/llama.gguf --mcp-http "api:http://localhost:3000"
-```
-
-| Flag | Type | Default | Description |
-|------|------|---------|-------------|
-| `-m, --model` | string | (required) | Path to GGUF model |
-| `--mcp-stdio` | string | | MCP server via stdio `name:command:arg1:...` (repeatable) |
-| `--mcp-http` | string | | MCP server via HTTP `name:url` (repeatable) |
-| `--session-storage` | choice | memory | Session storage: `memory`, `file`, `sqlite` |
-| `--session-path` | string | | Path for file/sqlite session storage |
-| `--system-prompt` | string | | Custom system prompt |
-| `--max-iterations` | int | 10 | Maximum agent iterations |
-| `-v, --verbose` | flag | | Verbose output |
-
-#### mcp-test
-
-Test MCP server connectivity and tool listing.
-
-```bash
-inferna agent mcp-test --stdio "calc:python:calc_server.py"
-inferna agent mcp-test --http "api:http://localhost:3000" --call-tool "add:{\"a\":1,\"b\":2}"
-```
-
-| Flag | Type | Default | Description |
-|------|------|---------|-------------|
-| `--stdio` | string | | MCP server via stdio `name:command:arg1:...` |
-| `--http` | string | | MCP server via HTTP `name:url` |
-| `--call-tool` | string | | Call a tool `tool_name:json_args` |
-| `-v, --verbose` | flag | | Verbose output |
 
 ---
 

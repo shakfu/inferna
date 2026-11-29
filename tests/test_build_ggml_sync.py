@@ -1,9 +1,8 @@
 """Tests for how `scripts/manage.py` selects stable-diffusion.cpp's ggml.
 
-`SD_USE_VENDORED_GGML` is the only switch. `StableDiffusionCppBuilder` derives
-upstream's `SD_USE_UPSTREAM_GGML` and `SD_GGML_SOURCE_DIR` from it and passes
-both in every mode, because both are CMake cache variables: omitting them lets
-a value cached by an earlier configure override the switch.
+SD always shares llama.cpp's ggml: all three projects link into one extension.
+`StableDiffusionCppBuilder` passes upstream's `SD_USE_UPSTREAM_GGML` and
+`SD_GGML_SOURCE_DIR` on every build.
 
 These tests run against a synthetic checkout, without cloning or building.
 """
@@ -35,7 +34,7 @@ manage = _load_manage()
 
 
 @pytest.fixture
-def builder(tmp_path, monkeypatch):
+def builder(tmp_path):
     """A SD builder on a post-#1999 checkout, with a built cmake dir and a llama ggml."""
     src = tmp_path / "build"
     sd_dir = src / "stable-diffusion.cpp"
@@ -48,7 +47,6 @@ def builder(tmp_path, monkeypatch):
     b = manage.StableDiffusionCppBuilder()
     b.project.src = src
     assert b.src_dir == sd_dir
-    monkeypatch.delenv("SD_USE_VENDORED_GGML", raising=False)
     return b
 
 
@@ -60,21 +58,11 @@ def test_shared_ggml_points_sd_at_llama_ggml(builder):
     }
 
 
-def test_vendored_ggml_overrides_cached_options(builder, monkeypatch):
-    """Both options are CMake cache variables; omitting them keeps a shared configure's values."""
-    monkeypatch.setenv("SD_USE_VENDORED_GGML", "1")
-
-    assert builder._ggml_options() == {
-        "SD_USE_UPSTREAM_GGML": False,
-        "SD_GGML_SOURCE_DIR": str(builder.src_dir / "ggml"),
-    }
-
-
 def test_missing_llama_ggml_is_rejected(builder):
     """The extension links llama.cpp's ggml, so SD must not fall back to its fork."""
     (builder.project.src / "llama.cpp").rename(builder.project.src / "llama.cpp.gone")
 
-    with pytest.raises(RuntimeError, match="--sd-vendored-ggml"):
+    with pytest.raises(RuntimeError, match="Cannot share ggml"):
         builder._ggml_options()
 
 
@@ -96,11 +84,11 @@ def test_build_dir_survives_unchanged_ggml_options(builder):
     assert (builder.build_dir / "sd.o").exists()
 
 
-def test_build_dir_is_dropped_when_ggml_options_change(builder, monkeypatch):
+def test_build_dir_is_dropped_when_ggml_options_change(builder):
     """Objects from the previous ggml tree must not be relinked against the new one."""
-    builder._drop_build_dir_on_ggml_change(builder._ggml_options())
-    (builder.build_dir / "ggml-metal-device.m.o").write_text("shared-mode object")
-    monkeypatch.setenv("SD_USE_VENDORED_GGML", "1")
+    old = {"SD_USE_UPSTREAM_GGML": False, "SD_GGML_SOURCE_DIR": str(builder.src_dir / "ggml")}
+    builder._drop_build_dir_on_ggml_change(old)
+    (builder.build_dir / "ggml-metal-device.m.o").write_text("fork-ggml object")
 
     builder._drop_build_dir_on_ggml_change(builder._ggml_options())
 

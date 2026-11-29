@@ -45,13 +45,11 @@ print(response)
 
 This documentation is organized into several parts:
 
-**Llama.cpp** - Text generation with large language models, including the high-level API, streaming, batch processing, server implementations, and advanced features like speculative decoding and context caching.
+**Llama.cpp** - Text generation with large language models, including the high-level API, streaming, batch processing, the `llama-server` launcher, and advanced features like speculative decoding and context caching.
 
 **Whisper.cpp** - Speech-to-text transcription with support for timestamps, translation, and voice activity detection.
 
 **Stable-Diffusion.cpp** - Image generation from text prompts, supporting SD 1.x/2.x, SDXL, SD3, FLUX, and video generation models.
-
-**Agents** - A zero-dependency agent framework with three architectures: `ReActAgent` for general-purpose tasks, `ConstrainedAgent` for grammar-enforced tool calls, and `ContractAgent` for runtime verification.
 
 ## Getting Started
 

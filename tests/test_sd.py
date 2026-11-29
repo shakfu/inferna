@@ -1475,7 +1475,7 @@ class TestPreviewCallback:
         gets reused on the next sampling step. Any frame the Python callback
         stashed past the callback's return read freed/poisoned memory.
         """
-        from inferna.sd import _sd_native as _n
+        from inferna._native import sd as _n
 
         FILL = 0x5A
         W, H, C = 4, 4, 3

@@ -10,21 +10,19 @@ Complete API reference for inferna, a high-performance Python library for LLM in
 
 2. [Async API](#async-api)
 
-3. [Framework Integrations](#framework-integrations)
+3. [Memory Utilities](#memory-utilities)
 
-4. [Memory Utilities](#memory-utilities)
+4. [Core llama.cpp API](#core-llamacpp-api)
 
-5. [Core llama.cpp API](#core-llamacpp-api)
+5. [Advanced Features](#advanced-features)
 
-6. [Advanced Features](#advanced-features)
+6. [Server Implementations](#server-implementations)
 
-7. [Server Implementations](#server-implementations)
+7. [Multimodal Support](#multimodal-support)
 
-8. [Multimodal Support](#multimodal-support)
+8. [Whisper Integration](#whisper-integration)
 
-9. [Whisper Integration](#whisper-integration)
-
-10. [Stable Diffusion Integration](#stable-diffusion-integration)
+9. [Stable Diffusion Integration](#stable-diffusion-integration)
 
 ---
 
@@ -243,7 +241,6 @@ class Response:
     finish_reason: str = "stop"         # Why generation stopped
     model: str = ""                     # Model path used
     parsed: Optional[Any] = None        # Set when called with response_format=
-    tool_calls: Optional[List[ToolCall]] = None  # Set when called with tools=
     logprobs: Optional[list] = None     # Set when called with logprobs=True
 ```
 
@@ -447,45 +444,6 @@ response = gen.chat(messages)
 # Get template
 template = gen.get_chat_template()
 ```
-
-#### MCP client methods
-
-Since 0.2.11 `LLM` can attach to Model Context Protocol servers and drive a tool-calling loop against their tools:
-
-```python
-def add_mcp_server(
-    self,
-    name: str,
-    *,
-    command: Optional[str] = None,
-    args: Optional[list[str]] = None,
-    env: Optional[dict[str, str]] = None,
-    cwd: Optional[str] = None,
-    url: Optional[str] = None,
-    headers: Optional[dict[str, str]] = None,
-    transport: Optional["McpTransportType"] = None,
-    request_timeout: Optional[float] = None,
-    shutdown_timeout: Optional[float] = None,
-) -> None
-def remove_mcp_server(self, name: str) -> None
-def list_mcp_tools(self) -> list["McpTool"]
-def list_mcp_resources(self) -> list["McpResource"]
-def call_mcp_tool(self, name: str, arguments: dict) -> Any
-def read_mcp_resource(self, uri: str) -> str
-def chat_with_tools(
-    self,
-    messages: list[dict],
-    *,
-    tools: Optional[list["Tool"]] = None,
-    use_mcp: bool = True,
-    max_iterations: int = 8,
-    verbose: bool = False,
-    system_prompt: Optional[str] = None,
-    generation_config: Optional[GenerationConfig] = None,
-) -> str
-```
-
-See [MCP Client](mcp.md) for stdio/HTTP quick-start, per-method semantics, and examples of mixing local `Tool`s with MCP tools.
 
 ---
 
@@ -778,109 +736,6 @@ async def stream_complete_async(
 
 ```python
 async for chunk in stream_complete_async("Tell me a story", "model.gguf"):
-    print(chunk, end="", flush=True)
-```
-
----
-
-## Framework Integrations
-
-### OpenAI-Compatible API
-
-Drop-in replacement for OpenAI Python client.
-
-#### `OpenAICompatibleClient` Class
-
-```python
-from inferna.integrations.openai_compat import OpenAICompatibleClient
-
-class OpenAICompatibleClient:
-    def __init__(
-        self,
-        model_path: str,
-        temperature: float = 0.7,
-        max_tokens: int = 512,
-        n_gpu_layers: int = -1
-    )
-```
-
-**Attributes:**
-
-- `chat`: Chat completions interface
-
-**Example:**
-
-```python
-from inferna.integrations.openai_compat import OpenAICompatibleClient
-
-client = OpenAICompatibleClient(model_path="models/llama.gguf")
-
-response = client.chat.completions.create(
-    messages=[
-        {"role": "system", "content": "You are a helpful assistant."},
-        {"role": "user", "content": "What is Python?"}
-    ],
-    temperature=0.7,
-    max_tokens=200
-)
-
-print(response.choices[0].message.content)
-
-# Streaming
-for chunk in client.chat.completions.create(
-    messages=[{"role": "user", "content": "Count to 5"}],
-    stream=True
-):
-    if chunk.choices[0].delta.content:
-        print(chunk.choices[0].delta.content, end="", flush=True)
-```
-
----
-
-### LangChain Integration
-
-Full LangChain LLM interface implementation.
-
-#### `InfernaLLM` Class
-
-```python
-from inferna.integrations import InfernaLLM
-
-class InfernaLLM(LLM):
-    model_path: str
-    temperature: float = 0.7
-    max_tokens: int = 512
-    top_k: int = 40
-    top_p: float = 0.95
-    repeat_penalty: float = 1.0
-    n_gpu_layers: int = -1
-```
-
-**Example:**
-
-```python
-from inferna.integrations import InfernaLLM
-from langchain.chains import LLMChain
-from langchain.prompts import PromptTemplate
-
-llm = InfernaLLM(model_path="models/llama.gguf", temperature=0.7)
-
-prompt = PromptTemplate(
-    input_variables=["topic"],
-    template="Explain {topic} in simple terms:"
-)
-
-chain = LLMChain(llm=llm, prompt=prompt)
-result = chain.run(topic="quantum computing")
-
-# With streaming
-from langchain.callbacks.streaming_stdout import StreamingStdOutCallbackHandler
-
-llm = InfernaLLM(
-    model_path="models/llama.gguf",
-    callbacks=[StreamingStdOutCallbackHandler()]
-)
-for chunk in llm.stream("Explain quantum computing"):
     print(chunk, end="", flush=True)
 ```
 
@@ -1492,92 +1347,14 @@ spec.print_stats()
 
 ## Server Implementations
 
-Three OpenAI-compatible server implementations.
-
-### Embedded Server (cpp-httplib) — recommended
-
-cpp-httplib HTTP server with SSE streaming. Requests run on httplib's thread pool; a request beyond `n_parallel` waits for a free slot. Configured via `ServerConfig`. The browser webui is **opt-in** via `serve_webui=True` (default `False`); without it, only the OpenAI-compatible API and `/health` are served.
-
-```python
-from inferna.llama.server.python import ServerConfig
-from inferna.llama.server.embedded import EmbeddedServer, start_embedded_server
-
-# Convenience helper — builds the config and starts the server
-server = start_embedded_server(
-    model_path="models/llama.gguf",
-    host="127.0.0.1",
-    port=8080,
-    n_ctx=2048,
-    n_gpu_layers=-1,
-    n_parallel=2,
-    model_alias="my-llama",  # exposed via /v1/models[].id (and the webui's Model field if enabled)
-    serve_webui=True,        # mount the browser UI at GET /
-)
-# Server is now accepting requests; point a browser at http://127.0.0.1:8080/
-# for the chat UI, or use any OpenAI-compatible client against /v1/...
-server.wait_for_shutdown()  # blocks until SIGINT/SIGTERM
-server.stop()
-```
-
-Or build the config explicitly:
-
-```python
-config = ServerConfig(
-    model_path="models/llama.gguf",
-    host="127.0.0.1",
-    port=8080,
-    n_ctx=2048,
-    n_parallel=2,
-    embedding=True,                      # enables /v1/embeddings
-    embedding_model_path="models/bge-small-en-v1.5-q8_0.gguf",
-    serve_webui=False,                   # default — API only, no browser UI
-)
-
-with EmbeddedServer(config) as server:
-    server.wait_for_shutdown()
-```
-
-### Python Server (fallback)
-
-Pure-Python server using stdlib `http.server`. Same `/v1/...` JSON API as `EmbeddedServer` but no web UI and no SSE worker-thread fan-out.
-
-```python
-from inferna.llama.server.python import ServerConfig, PythonServer, start_python_server
-
-# Convenience helper
-server = start_python_server(model_path="models/llama.gguf", port=8080)
-# server runs in a background thread; main thread is free to do other work
-
-# Or as a context manager
-with PythonServer(ServerConfig(model_path="models/llama.gguf")) as server:
-    import time
-    while True:
-        time.sleep(1)
-```
-
-### Using the server with the OpenAI client
-
-```python
-from openai import OpenAI
-
-client = OpenAI(base_url="http://127.0.0.1:8080/v1", api_key="not-needed")
-resp = client.chat.completions.create(
-    model="my-llama",
-    messages=[{"role": "user", "content": "Hello!"}],
-    stream=True,
-)
-for chunk in resp:
-    print(chunk.choices[0].delta.content or "", end="", flush=True)
-```
-
 ### LlamaServer (subprocess wrapper)
 
-Manages an external `llama-server` binary as a child process — useful if you want llama.cpp's reference server (e.g. for features inferna's embedded server doesn't yet expose) but want lifecycle management from Python.
+Manages an external `llama-server` binary as a child process. `api_key` is passed to `llama-server` in the `LLAMA_API_KEY` environment variable, not on the command line. See [Server Usage](server_usage_examples.md).
 
 ```python
-from inferna.llama.server.launcher import LlamaServer, LauncherServerConfig
+from inferna.llama.server import LlamaServer, ServerConfig
 
-config = LauncherServerConfig(
+config = ServerConfig(
     model_path="models/llama.gguf",
     host="127.0.0.1",
     port=8080,
@@ -1616,11 +1393,10 @@ result["answers"]["angry"]["noul"]     # 0.79
 - Supported types: `laya` (including Julia-1), `lev`, `kev`, `pplx-decider`, `vllm-d3`, `lfm2-d1` and `lfm2-d1-omni`. `get_decision_type(model)` reads the `<arch>.decision.type` metadata and returns `None` for other models.
 - `<arch>.decision.score_bias.<n_levels>.<level>` metadata adds an offset to that level's score before the softmax, for score questions with `n_levels` levels.
 - Not supported yet: `openjev` and `nimble`, which raise `NotImplementedError`. `clef` and `vllm-decision2` need a batch API that is not in `llama.h`; use `LlamaServer` (an upstream `llama-server` process) for them.
-- Text only. A request with images or audio (`files`, `images`, or `image_url`/`input_audio` parts in chat-message state) raises `NotImplementedError`, and the servers return 501.
+- Text only. A request with images or audio (`files`, `images`, or `image_url`/`input_audio` parts in chat-message state) raises `NotImplementedError`.
 - `make llama-server` builds upstream `llama-server` from the same llama.cpp tree, then checks that `DecisionModel` answers match it for every decision model present in `models/`, and for synthetic `pplx-decider`, `vllm-d3` and `lfm2-d1` models. `make download-test-models` fetches Laya, lev and Kev-4B.
 - The whole prompt of a question is evaluated in one batch, so it must fit in `n_ctx`. An invalid request raises `ValueError`.
 - `cache_prompt=True` (default) follows `llama-server`: a causal model keeps the KV cache of the prefix shared with the previous prompt, across requests too. Answers then depend on earlier questions by float rounding. `cache_prompt=False` evaluates every prompt from the start, so the same request always gets the same answer.
-- `PythonServer` and `EmbeddedServer` serve `POST /v1/systemone` when their model is a supported decision model. They return 400 for an invalid request and 501 for other models, as `llama-server` does. `/v1/models` then reports `architecture.output_modalities: ["decisions"]`.
 
 ---
 

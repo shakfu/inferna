@@ -22,10 +22,6 @@ This documentation covers:
 
 - **Image generation** with stable-diffusion.cpp for text-to-image workflows
 
-- **Agent framework** for building tool-using AI agents
-
-- **RAG** for retrieval-augmented generation with local models
-
 ## Who This Is For
 
 - **Python developers** who want to run LLMs locally without cloud dependencies

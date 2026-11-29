@@ -14,18 +14,6 @@ import pytest
 from unittest.mock import MagicMock, patch, call
 
 
-def _ir(added=None, skipped=None):
-    """Build an IndexResult for use as `mock_rag.add_documents.return_value`.
-
-    Tests that mock the RAG class need to return an IndexResult-shaped
-    object now that `cmd_rag` reads `result.skipped_labels`. Wrap the
-    construction so individual tests don't have to import IndexResult.
-    """
-    from inferna.rag import IndexResult
-
-    return IndexResult(added or [], skipped or [])
-
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -528,7 +516,7 @@ class TestCmdEmbed:
 
         args = self._make_args()
         mock_embedder = MagicMock()
-        with patch("inferna.rag.embedder.Embedder", return_value=mock_embedder), patch("sys.stdin") as mock_stdin:
+        with patch("inferna.embedder.Embedder", return_value=mock_embedder), patch("sys.stdin") as mock_stdin:
             mock_stdin.isatty.return_value = True
             ret = cmd_embed(args)
         assert ret == 1
@@ -550,7 +538,7 @@ class TestCmdEmbed:
         mock_embedder = MagicMock()
         mock_embedder.embed_batch.return_value = [np.array([0.1, 0.2]), np.array([0.3, 0.4])]
         with (
-            patch("inferna.rag.embedder.Embedder", return_value=mock_embedder),
+            patch("inferna.embedder.Embedder", return_value=mock_embedder),
             patch("sys.stdin", self._mock_stdin_tty()),
         ):
             ret = cmd_embed(args)
@@ -572,7 +560,7 @@ class TestCmdEmbed:
         mock_embedder = MagicMock()
         mock_embedder.embed_batch.return_value = [np.array([0.1]), np.array([0.2])]
         with (
-            patch("inferna.rag.embedder.Embedder", return_value=mock_embedder),
+            patch("inferna.embedder.Embedder", return_value=mock_embedder),
             patch("sys.stdin", self._mock_stdin_tty()),
         ):
             ret = cmd_embed(args)
@@ -589,7 +577,7 @@ class TestCmdEmbed:
 
         mock_embedder = MagicMock()
         mock_embedder.dimension = 384
-        with patch("inferna.rag.embedder.Embedder", return_value=mock_embedder):
+        with patch("inferna.embedder.Embedder", return_value=mock_embedder):
             ret = cmd_embed(args)
 
         assert ret == 0
@@ -611,7 +599,7 @@ class TestCmdEmbed:
             [0.0, 0.0, 1.0],  # physics - low
         ]
         with (
-            patch("inferna.rag.embedder.Embedder", return_value=mock_embedder),
+            patch("inferna.embedder.Embedder", return_value=mock_embedder),
             patch("sys.stdin", self._mock_stdin_tty()),
         ):
             ret = cmd_embed(args)
@@ -631,7 +619,7 @@ class TestCmdEmbed:
         args = self._make_args(similarity="query")
 
         mock_embedder = MagicMock()
-        with patch("inferna.rag.embedder.Embedder", return_value=mock_embedder), patch("sys.stdin") as mock_stdin:
+        with patch("inferna.embedder.Embedder", return_value=mock_embedder), patch("sys.stdin") as mock_stdin:
             mock_stdin.isatty.return_value = True
             ret = cmd_embed(args)
         assert ret == 1
@@ -650,7 +638,7 @@ class TestCmdEmbed:
             [0.0, 0.0, 1.0],  # physics - below threshold
         ]
         with (
-            patch("inferna.rag.embedder.Embedder", return_value=mock_embedder),
+            patch("inferna.embedder.Embedder", return_value=mock_embedder),
             patch("sys.stdin", self._mock_stdin_tty()),
         ):
             ret = cmd_embed(args)
@@ -668,7 +656,7 @@ class TestCmdEmbed:
 
         mock_embedder = MagicMock()
         mock_embedder.dimension = 384
-        with patch("inferna.rag.embedder.Embedder", return_value=mock_embedder) as mock_cls:
+        with patch("inferna.embedder.Embedder", return_value=mock_embedder) as mock_cls:
             cmd_embed(args)
 
         assert mock_cls.call_args[1]["pooling"] == "cls"
@@ -681,7 +669,7 @@ class TestCmdEmbed:
 
         mock_embedder = MagicMock()
         mock_embedder.dimension = 384
-        with patch("inferna.rag.embedder.Embedder", return_value=mock_embedder) as mock_cls:
+        with patch("inferna.embedder.Embedder", return_value=mock_embedder) as mock_cls:
             cmd_embed(args)
 
         assert mock_cls.call_args[1]["normalize"] is False
@@ -694,430 +682,10 @@ class TestCmdEmbed:
 
         mock_embedder = MagicMock()
         mock_embedder.dimension = 384
-        with patch("inferna.rag.embedder.Embedder", return_value=mock_embedder) as mock_cls:
+        with patch("inferna.embedder.Embedder", return_value=mock_embedder) as mock_cls:
             cmd_embed(args)
 
         assert mock_cls.call_args[1]["normalize"] is True
-
-
-# ---------------------------------------------------------------------------
-# cmd_rag
-# ---------------------------------------------------------------------------
-
-
-class TestCmdRag:
-    def _make_args(self, **overrides):
-        defaults = dict(
-            model="llm.gguf",
-            embedding_model="emb.gguf",
-            file=None,
-            dir=None,
-            glob="**/*",
-            prompt=None,
-            system=None,
-            max_tokens=512,
-            temperature=0.7,
-            top_k=5,
-            threshold=None,
-            n_gpu_layers=99,
-            stream=False,
-            sources=False,
-            # Match the argparse defaults set on rag_parser in __main__.py
-            repetition_threshold=2,
-            repetition_ngram=5,
-            repetition_window=300,
-            no_chat_template=False,
-            show_think=False,
-            db=None,
-            rebuild=False,
-        )
-        defaults.update(overrides)
-        return argparse.Namespace(**defaults)
-
-    def test_no_documents(self):
-        """Should return 1 when no files or dirs provided."""
-        from inferna.__main__ import cmd_rag
-
-        args = self._make_args()
-
-        mock_rag = MagicMock()
-        mock_rag.add_documents.return_value = _ir()
-        with patch("inferna.rag.RAG", return_value=mock_rag):
-            ret = cmd_rag(args)
-        assert ret == 1
-
-    def test_single_query(self, capsys):
-        """Single query with -p."""
-        from inferna.__main__ import cmd_rag
-
-        args = self._make_args(file=["corpus.txt"], prompt="What is this about?")
-
-        mock_rag = MagicMock()
-        mock_rag.add_documents.return_value = _ir([1, 2, 3])
-        mock_response = MagicMock()
-        mock_response.text = "It is about testing."
-        mock_response.sources = []
-        mock_rag.query.return_value = mock_response
-
-        with patch("inferna.rag.RAG", return_value=mock_rag):
-            ret = cmd_rag(args)
-
-        assert ret == 0
-        out = capsys.readouterr().out
-        assert "It is about testing." in out
-
-    def test_single_query_stream(self, capsys):
-        """Streaming single query."""
-        from inferna.__main__ import cmd_rag
-
-        args = self._make_args(file=["corpus.txt"], prompt="question", stream=True)
-
-        mock_rag = MagicMock()
-        mock_rag.add_documents.return_value = _ir([1, 2])
-        mock_rag.stream.return_value = iter(["hello", " world"])
-
-        with patch("inferna.rag.RAG", return_value=mock_rag):
-            ret = cmd_rag(args)
-
-        assert ret == 0
-        out = capsys.readouterr().out
-        assert "hello world" in out
-
-    def test_single_query_with_sources(self, capsys):
-        """Single query with --sources."""
-        from inferna.__main__ import cmd_rag
-
-        args = self._make_args(file=["corpus.txt"], prompt="question", sources=True)
-
-        mock_rag = MagicMock()
-        mock_rag.add_documents.return_value = _ir([1])
-        mock_source = MagicMock()
-        mock_source.score = 0.85
-        mock_source.text = "relevant chunk text here"
-        mock_response = MagicMock()
-        mock_response.text = "answer"
-        mock_response.sources = [mock_source]
-        mock_rag.query.return_value = mock_response
-
-        with patch("inferna.rag.RAG", return_value=mock_rag):
-            ret = cmd_rag(args)
-
-        assert ret == 0
-        out = capsys.readouterr().out
-        assert "Sources" in out
-        assert "0.8500" in out
-
-    def test_keyboard_interrupt(self):
-        """Should handle KeyboardInterrupt gracefully."""
-        from inferna.__main__ import cmd_rag
-
-        args = self._make_args(file=["corpus.txt"], prompt="question")
-
-        mock_rag = MagicMock()
-        mock_rag.add_documents.return_value = _ir([1])
-        mock_rag.query.side_effect = KeyboardInterrupt
-
-        with patch("inferna.rag.RAG", return_value=mock_rag):
-            ret = cmd_rag(args)
-        assert ret == 130
-
-    def test_chat_template_on_by_default(self):
-        """The CLI must build a RAGConfig with use_chat_template=True
-        unless --no-chat-template is passed. Pins the default policy."""
-        from inferna.__main__ import cmd_rag
-
-        args = self._make_args(file=["corpus.txt"], prompt="q")
-
-        mock_rag = MagicMock()
-        mock_rag.add_documents.return_value = _ir([1])
-        mock_rag.query.return_value = MagicMock(text="ok", sources=[])
-
-        with patch("inferna.rag.RAG", return_value=mock_rag) as mock_cls:
-            cmd_rag(args)
-
-        config = mock_cls.call_args[1]["config"]
-        assert config.use_chat_template is True
-
-    def test_no_chat_template_opts_out(self):
-        """--no-chat-template must flip the config back to the legacy
-        raw-completion path."""
-        from inferna.__main__ import cmd_rag
-
-        args = self._make_args(file=["corpus.txt"], prompt="q", no_chat_template=True)
-
-        mock_rag = MagicMock()
-        mock_rag.add_documents.return_value = _ir([1])
-        mock_rag.query.return_value = MagicMock(text="ok", sources=[])
-
-        with patch("inferna.rag.RAG", return_value=mock_rag) as mock_cls:
-            cmd_rag(args)
-
-        config = mock_cls.call_args[1]["config"]
-        assert config.use_chat_template is False
-
-    def test_system_routed_to_system_prompt_in_chat_mode(self):
-        """In the default chat-template mode, --system must populate
-        RAGConfig.system_prompt (the native system message), not the
-        prompt_template (which is unused in this path)."""
-        from inferna.__main__ import cmd_rag
-
-        args = self._make_args(
-            file=["corpus.txt"],
-            prompt="q",
-            system="Answer in one sentence.",
-        )
-
-        mock_rag = MagicMock()
-        mock_rag.add_documents.return_value = _ir([1])
-        mock_rag.query.return_value = MagicMock(text="ok", sources=[])
-
-        with patch("inferna.rag.RAG", return_value=mock_rag) as mock_cls:
-            cmd_rag(args)
-
-        config = mock_cls.call_args[1]["config"]
-        assert config.use_chat_template is True
-        assert config.system_prompt == "Answer in one sentence."
-        # And the raw-completion template is left at the default, NOT
-        # mangled with the system instruction (that happens only on the
-        # legacy path).
-        assert "Answer in one sentence" not in config.prompt_template
-
-    def test_system_routed_to_prompt_template_in_legacy_mode(self):
-        """With --no-chat-template, --system is baked into the
-        prompt_template (legacy behaviour)."""
-        from inferna.__main__ import cmd_rag
-
-        args = self._make_args(
-            file=["corpus.txt"],
-            prompt="q",
-            system="Answer in one sentence.",
-            no_chat_template=True,
-        )
-
-        mock_rag = MagicMock()
-        mock_rag.add_documents.return_value = _ir([1])
-        mock_rag.query.return_value = MagicMock(text="ok", sources=[])
-
-        with patch("inferna.rag.RAG", return_value=mock_rag) as mock_cls:
-            cmd_rag(args)
-
-        config = mock_cls.call_args[1]["config"]
-        assert config.use_chat_template is False
-        # System instruction is now in the prompt_template
-        assert "Answer in one sentence." in config.prompt_template
-        # And system_prompt is left at the default (None)
-        assert config.system_prompt is None
-
-    def test_strip_think_blocks_on_by_default(self):
-        """The CLI must build a RAGConfig with strip_think_blocks=True
-        unless --show-think is passed. Pins the default policy."""
-        from inferna.__main__ import cmd_rag
-
-        args = self._make_args(file=["corpus.txt"], prompt="q")
-
-        mock_rag = MagicMock()
-        mock_rag.add_documents.return_value = _ir([1])
-        mock_rag.query.return_value = MagicMock(text="ok", sources=[])
-
-        with patch("inferna.rag.RAG", return_value=mock_rag) as mock_cls:
-            cmd_rag(args)
-
-        config = mock_cls.call_args[1]["config"]
-        assert config.strip_think_blocks is True
-
-    def test_show_think_opts_out_of_strip(self):
-        """--show-think must flip strip_think_blocks back to False so
-        reasoning content remains visible in the transcript."""
-        from inferna.__main__ import cmd_rag
-
-        args = self._make_args(file=["corpus.txt"], prompt="q", show_think=True)
-
-        mock_rag = MagicMock()
-        mock_rag.add_documents.return_value = _ir([1])
-        mock_rag.query.return_value = MagicMock(text="ok", sources=[])
-
-        with patch("inferna.rag.RAG", return_value=mock_rag) as mock_cls:
-            cmd_rag(args)
-
-        config = mock_cls.call_args[1]["config"]
-        assert config.strip_think_blocks is False
-
-    # ----------------------------------------------------------------
-    # --db / --rebuild decision matrix
-    # ----------------------------------------------------------------
-
-    def test_db_not_passed_keeps_in_memory_default(self, tmp_path):
-        """Without --db, RAG must be constructed without a db_path
-        kwarg (so it defaults to ':memory:'). This pins the
-        backwards-compatible default."""
-        from inferna.__main__ import cmd_rag
-
-        args = self._make_args(file=["corpus.txt"], prompt="q")
-
-        mock_rag = MagicMock()
-        mock_rag.add_documents.return_value = _ir([1])
-        mock_rag.query.return_value = MagicMock(text="ok", sources=[])
-
-        with patch("inferna.rag.RAG", return_value=mock_rag) as mock_cls:
-            cmd_rag(args)
-
-        # db_path should NOT be in the kwargs when --db is not passed
-        assert "db_path" not in mock_cls.call_args.kwargs
-
-    def test_db_passed_routes_to_file_backed_store(self, tmp_path):
-        """With --db PATH, RAG must be constructed with db_path=PATH so
-        the underlying VectorStore writes to the file."""
-        from inferna.__main__ import cmd_rag
-
-        db = str(tmp_path / "test.db")
-        args = self._make_args(file=["corpus.txt"], prompt="q", db=db)
-
-        mock_rag = MagicMock()
-        mock_rag.add_documents.return_value = _ir([1])
-        mock_rag.store = MagicMock()
-        mock_rag.store.__len__ = lambda self: 1
-        mock_rag.query.return_value = MagicMock(text="ok", sources=[])
-
-        with patch("inferna.rag.RAG", return_value=mock_rag) as mock_cls:
-            cmd_rag(args)
-
-        assert mock_cls.call_args.kwargs.get("db_path") == db
-
-    def test_db_exists_no_files_skips_indexing(self, tmp_path):
-        """When --db PATH exists and no -f/-d is given, the existing
-        index is queried as-is. RAG.add_documents must not be called."""
-        from inferna.__main__ import cmd_rag
-
-        # Create a non-empty file at the db path so os.path.exists returns True
-        db = str(tmp_path / "test.db")
-        with open(db, "w") as f:
-            f.write("")  # empty file -- the test only checks `exists`
-
-        args = self._make_args(prompt="q", db=db)
-
-        mock_rag = MagicMock()
-        mock_rag.store = MagicMock()
-        mock_rag.store.__len__ = lambda self: 42  # pretend 42 chunks already in store
-        mock_rag.query.return_value = MagicMock(text="ok", sources=[])
-
-        with patch("inferna.rag.RAG", return_value=mock_rag):
-            cmd_rag(args)
-
-        mock_rag.add_documents.assert_not_called()
-        mock_rag.add_texts.assert_not_called()
-
-    def test_db_exists_with_files_appends(self, tmp_path):
-        """When --db PATH exists and -f/-d is given, RAG.add_documents
-        is called to append the new files to the existing index."""
-        from inferna.__main__ import cmd_rag
-
-        db = str(tmp_path / "test.db")
-        with open(db, "w") as f:
-            f.write("")  # exists
-
-        args = self._make_args(file=["new.txt"], prompt="q", db=db)
-
-        mock_rag = MagicMock()
-        mock_rag.add_documents.return_value = _ir([1, 2, 3])
-        mock_rag.store = MagicMock()
-        mock_rag.store.__len__ = lambda self: 45  # 42 existing + 3 new
-        mock_rag.query.return_value = MagicMock(text="ok", sources=[])
-
-        with patch("inferna.rag.RAG", return_value=mock_rag):
-            cmd_rag(args)
-
-        mock_rag.add_documents.assert_called_once_with(["new.txt"])
-
-    def test_db_does_not_exist_no_files_errors(self, tmp_path):
-        """--db PATH that doesn't exist + no -f/-d is an error: there's
-        nothing to query and nothing to populate from."""
-        from inferna.__main__ import cmd_rag
-
-        db = str(tmp_path / "nonexistent.db")  # don't create
-        args = self._make_args(prompt="q", db=db)
-
-        ret = cmd_rag(args)
-        assert ret == 1
-
-    def test_no_db_no_files_errors(self):
-        """No --db, no -f/-d is the original 'no documents' error.
-        Pinned to make sure adding --db logic didn't break the
-        original error case."""
-        from inferna.__main__ import cmd_rag
-
-        args = self._make_args(prompt="q")
-
-        mock_rag = MagicMock()
-        mock_rag.add_documents.return_value = _ir()
-        with patch("inferna.rag.RAG", return_value=mock_rag):
-            ret = cmd_rag(args)
-        assert ret == 1
-
-    def test_rebuild_without_sources_errors(self, tmp_path):
-        """--rebuild without -f/-d would empty the index. We refuse
-        rather than silently doing it, since the user almost certainly
-        meant to also pass new sources."""
-        from inferna.__main__ import cmd_rag
-
-        db = str(tmp_path / "test.db")
-        with open(db, "w") as f:
-            f.write("")
-        args = self._make_args(prompt="q", db=db, rebuild=True)
-
-        ret = cmd_rag(args)
-        assert ret == 1
-
-    def test_rebuild_with_sources_deletes_and_recreates(self, tmp_path):
-        """--rebuild with -f/-d should delete the existing DB file
-        before constructing RAG, so the new index is fresh."""
-        import os
-        from inferna.__main__ import cmd_rag
-
-        db = str(tmp_path / "test.db")
-        with open(db, "w") as f:
-            f.write("stale data")
-        assert os.path.exists(db)
-
-        args = self._make_args(file=["corpus.txt"], prompt="q", db=db, rebuild=True)
-
-        mock_rag = MagicMock()
-        mock_rag.add_documents.return_value = _ir([1, 2, 3])
-        mock_rag.store = MagicMock()
-        mock_rag.store.__len__ = lambda self: 3
-        mock_rag.query.return_value = MagicMock(text="ok", sources=[])
-
-        with patch("inferna.rag.RAG", return_value=mock_rag):
-            cmd_rag(args)
-
-        # After cmd_rag returns, the original (stale) file content
-        # should have been removed; the test passes either way as
-        # long as no exception was raised, but we additionally
-        # verify the rag was constructed (which means the rebuild
-        # path didn't error out before getting to the construction).
-        mock_rag.add_documents.assert_called_once()
-
-    def test_vector_store_error_propagated_as_friendly_message(self, tmp_path, capsys):
-        """When VectorStore raises VectorStoreError on metadata
-        mismatch (different embedder, etc.), the CLI must catch it,
-        print a friendly message, and exit non-zero -- not dump a
-        traceback."""
-        from inferna.__main__ import cmd_rag
-        from inferna.rag import VectorStoreError
-
-        db = str(tmp_path / "test.db")
-        with open(db, "w") as f:
-            f.write("")
-        args = self._make_args(prompt="q", db=db)
-
-        with patch(
-            "inferna.rag.RAG",
-            side_effect=VectorStoreError("dimension 384 != 768"),
-        ):
-            ret = cmd_rag(args)
-
-        assert ret == 1
-        captured = capsys.readouterr()
-        assert "dimension" in captured.err.lower()
 
 
 # ---------------------------------------------------------------------------
@@ -1133,13 +701,13 @@ class TestDelegate:
         mock_main = MagicMock()
 
         with (
-            patch("sys.argv", ["inferna", "server", "--port", "8080"]),
+            patch("sys.argv", ["inferna", "sd", "txt2img"]),
             patch("importlib.import_module") as mock_import,
         ):
             mock_mod = MagicMock()
             mock_mod.main = mock_main
             mock_import.return_value = mock_mod
-            _delegate(".llama.server.__main__")
+            _delegate(".sd.__main__")
 
         mock_main.assert_called_once()
 
@@ -1204,26 +772,6 @@ class TestMainDispatch:
             main()
         mock.assert_called_once()
 
-    def test_rag_dispatch(self):
-        from inferna.__main__ import main
-
-        with (
-            patch("sys.argv", ["inferna", "rag", "-m", "m.gguf", "-e", "e.gguf", "-f", "f.txt"]),
-            patch("inferna.__main__.cmd_rag", return_value=0) as mock,
-        ):
-            main()
-        mock.assert_called_once()
-
-    def test_server_delegates(self):
-        from inferna.__main__ import main
-
-        with (
-            patch("sys.argv", ["inferna", "server", "--port", "8080"]),
-            patch("inferna.__main__._delegate", return_value=0) as mock,
-        ):
-            main()
-        mock.assert_called_once_with(".llama.server.__main__")
-
     def test_sd_delegates(self):
         from inferna.__main__ import main
 
@@ -1251,15 +799,14 @@ class TestMainDispatch:
             main()
         mock.assert_called_once_with(".llama.tts")
 
-    def test_agent_delegates(self):
+    @pytest.mark.parametrize("command", ["rag", "agent", "server"])
+    def test_removed_commands_are_rejected(self, command, capsys):
         from inferna.__main__ import main
 
-        with (
-            patch("sys.argv", ["inferna", "agent", "run"]),
-            patch("inferna.__main__._delegate", return_value=0) as mock,
-        ):
+        with patch("sys.argv", ["inferna", command]), pytest.raises(SystemExit) as exc:
             main()
-        mock.assert_called_once_with(".agents.cli")
+        assert exc.value.code == 2
+        assert "invalid choice" in capsys.readouterr().err
 
     def test_memory_delegates(self):
         from inferna.__main__ import main

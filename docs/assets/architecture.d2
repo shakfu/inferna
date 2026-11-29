@@ -30,25 +30,6 @@ highlevel: High-Level API {
   }
 }
 
-# ---- Framework Layer ----
-frameworks: Frameworks {
-  style.fill: "#fff3e0"
-  style.stroke: "#f57c00"
-
-  agents: "Agents\nReAct / Constrained\nContract / Async" {
-    style.font-size: 13
-  }
-  rag: "RAG\nEmbedder / VectorStore\nPipeline" {
-    style.font-size: 13
-  }
-  integrations: "Integrations\nOpenAI compat\nLangChain" {
-    style.font-size: 13
-  }
-  servers: "Servers\nEmbeddedServer\nPythonServer" {
-    style.font-size: 13
-  }
-}
-
 # ---- Cython Binding Layer ----
 cython: Cython Bindings {
   style.fill: "#f3e5f5"
@@ -105,13 +86,8 @@ hw: Hardware Backends {
 
 # ---- Connections ----
 app -> highlevel
-app -> frameworks
 
 highlevel -> cython
-frameworks.agents -> highlevel.api
-frameworks.rag -> cython.llama_pyx
-frameworks.integrations -> highlevel.api
-frameworks.servers -> cython.llama_pyx
 
 cython.llama_pyx -> cpp.llama_cpp
 cython.whisper_pyx -> cpp.whisper_cpp

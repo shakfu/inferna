@@ -114,7 +114,6 @@ jobs:
             GGML_NATIVE=OFF
             CMAKE_CUDA_ARCHITECTURES="75-real;80-virtual"
             WITH_DYLIB=${{ inputs.link_mode == 'dynamic' && '1' || '0' }}
-            SD_USE_VENDORED_GGML=${{ inputs.link_mode == 'dynamic' && '0' || '1' }}
             ${{ inputs.extra_cibw_env }}
           CIBW_TEST_COMMAND: ""
           CIBW_REPAIR_WHEEL_COMMAND_WINDOWS: >

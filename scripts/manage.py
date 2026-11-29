@@ -24,7 +24,6 @@ models:
                     LlamaCppBuilder
                     WhisperCppBuilder
                     StableDiffusionCppBuilder
-                SqliteVectorBuilder
         WheelBuilder
         Application(meta=MetaCommander)
 
@@ -99,27 +98,74 @@ ActionFn = Callable[[Path], None]
 # env helpers
 
 
+_TRUE = frozenset(("ON", "TRUE", "YES", "Y"))
+_FALSE = frozenset(("OFF", "FALSE", "NO", "N"))
+
+
 def getenv(key: str, default: bool = False) -> bool:
-    """Convert '0','1' env values to bool {True, False}
+    """Read a boolean env var: an integer (0 is false), or a CMake-style ON/OFF/TRUE/FALSE/YES/NO.
 
     Args:
         key: Environment variable name
         default: Default value if not set
 
     Returns:
-        Boolean value from environment variable
-
-    Raises:
-        ValueError: If environment variable value is not a valid integer
+        Boolean value from environment variable; `default`, with a warning, if it is not one of those
     """
     value = os.getenv(key)
     if value is None:
         return default
+    word = value.strip().upper()
+    if word in _TRUE:
+        return True
+    if word in _FALSE:
+        return False
     try:
-        return bool(int(value))
+        return bool(int(word))
     except ValueError:
         logging.getLogger(__name__).warning(f"Invalid boolean value for {key}: {value}, using default {default}")
         return default
+
+
+_VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)(?:(a|b|rc)(\d+))?")
+
+
+def project_version() -> str:
+    """The version in pyproject.toml, the single source of truth."""
+    text = (Path(__file__).resolve().parent.parent / "pyproject.toml").read_text()
+    m = re.search(r'^version\s*=\s*"([^"]+)"', text, re.MULTILINE)
+    return m.group(1) if m else "unknown"
+
+
+def next_version(
+    current: str, major: bool = False, minor: bool = False, pre: bool = False, release: bool = False
+) -> str:
+    """The version after ``current`` (``X.Y.Z`` with an optional PEP 440 ``aN``/``bN``/``rcN``).
+
+    Default: patch increment, refused on a pre-release, where ``pre`` or ``release`` says which is meant.
+    """
+    m = _VERSION_RE.fullmatch(current)
+    if not m:
+        raise ValueError(f"Invalid version: {current!r} (expected X.Y.Z or X.Y.Z(a|b|rc)N)")
+    x, y, z = (int(g) for g in m.group(1, 2, 3))
+    tag, n = m.group(4), m.group(5)
+    if sum(map(bool, (major, minor, pre, release))) > 1:
+        raise ValueError("choose one of --major, --minor, --pre, --release")
+    if pre:
+        if tag is None:
+            raise ValueError(f"{current} is not a pre-release; nothing to --pre")
+        return f"{x}.{y}.{z}{tag}{int(n) + 1}"
+    if release:
+        if tag is None:
+            raise ValueError(f"{current} is already a release")
+        return f"{x}.{y}.{z}"
+    if major:
+        return f"{x + 1}.0.0"
+    if minor:
+        return f"{x}.{y + 1}.0"
+    if tag is not None:
+        raise ValueError(f"{current} is a pre-release: pass --pre or --release")
+    return f"{x}.{y}.{z + 1}"
 
 
 def setenv(key: str, default: str) -> str:
@@ -173,36 +219,38 @@ with open(Path(__file__).resolve().parent / "versions.toml", "rb") as _f:
 LLAMACPP_VERSION: str = os.getenv("LLAMACPP_VERSION", _VERSIONS["llama_cpp"])
 WHISPERCPP_VERSION: str = os.getenv("WHISPERCPP_VERSION", _VERSIONS["whisper_cpp"])
 SDCPP_VERSION: str = os.getenv("SDCPP_VERSION", _VERSIONS["stable_diffusion_cpp"])
-SQLITEVECTOR_VERSION: str = os.getenv("SQLITEVECTOR_VERSION", _VERSIONS["sqlite_vector"])
 
-# As of upstream b9352 llama.cpp no longer ships a prebuilt server SPA under
-# tools/server/public/. The web UI is now a SvelteKit app in tools/ui/ that is
-# either built with npm or fetched as prebuilt assets from a Hugging Face
-# bucket (keyed by build number). inferna doesn't build the server, so we fetch
-# the prebuilt assets, gzip them, and commit the snapshot into the package
-# (see `manage.py fetch_webui`). The bucket only publishes some builds (e.g.
-# b9352 is absent while b9351 exists), so the UI snapshot is pinned separately
-# from LLAMACPP_VERSION and the fetcher falls back to 'latest'.
-#
-# CEILING: b9611 is the newest build this fetcher can consume. The bucket still
-# publishes the flat bundle.js/bundle.css pair up to b9620, but from b9616 the
-# generated index.html references SvelteKit output instead
-# (./_app/immutable/bundle.<contenthash>.js), and past b9620 the flat files are
-# gone entirely — bundle.css, bundle.js, loading.html and checksums.txt all 404
-# at, say, b10369 and at 'latest'. Moving past b9611 therefore means adopting
-# the new layout wholesale: fetch the `dist.tar.gz` the bucket now publishes
-# (~2.9MB, sha256 in a sibling dist.tar.gz.sha256) and replace the embedded
-# server's four hard-coded asset routes with a generic static handler, since
-# the JS/CSS filenames are content-hashed per build and the SPA also wants
-# manifest.webmanifest, sw.js, workbox-*.js, favicons, splash PNGs and
-# recommended-mcp/*.ico. The web UI's server contract is unchanged across the
-# gap (/props, /slots, /v1/models, /v1/chat/completions, /models/{load,unload}),
-# so a snapshot older than LLAMACPP_VERSION is behind on UI fixes, not broken.
-LLAMACPP_WEBUI_VERSION = os.getenv("LLAMACPP_WEBUI_VERSION", "b9611")  # from: b9351
-LLAMACPP_WEBUI_HF_BASE = "https://huggingface.co/buckets/ggml-org/llama-ui/resolve"
-# Files the upstream index.html hard-references. If a future pin drops one we
-# want to fail loudly rather than ship a broken UI.
-LLAMACPP_WEBUI_ASSETS = ("index.html", "bundle.css", "bundle.js", "loading.html")
+# Wheel-repair tools, pinned: they rewrite the shipped binaries. Bump deliberately.
+REPAIR_TOOLS: dict[str, str] = {
+    "auditwheel": "auditwheel==6.8.2",
+    "delocate": "delocate==0.13.0",
+    "delvewheel": "delvewheel==1.13.2",
+    "wheel": "wheel==0.48.0",
+}
+
+# Commit each pinned tag must resolve to; see versions.toml.
+PINNED_COMMITS: dict[str, str] = _VERSIONS.get("commits", {})
+
+
+def pinned_commit(key: str, version: Optional[str]) -> Optional[str]:
+    """Expected commit for `version` of versions.toml entry `key`, or None if `version` is not the pin."""
+    if version is None or version != _VERSIONS.get(key):
+        return None
+    return PINNED_COMMITS.get(key)
+
+
+def verify_commit(src_dir: Path, key: str, version: Optional[str]) -> None:
+    """Raise if the checkout at `src_dir` is not the commit `version` is pinned to."""
+    expected = pinned_commit(key, version)
+    if expected is None:
+        return
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=str(src_dir), encoding="utf8").strip()
+    if head != expected:
+        raise RuntimeError(
+            f"{src_dir}: tag {version} resolved to {head}, but scripts/versions.toml pins {expected}. "
+            "The upstream tag may have moved; inspect it before updating the pin."
+        )
+
 
 # glslc for the Linux Vulkan wheel, built from source by `_ci_build_shaderc()`
 # because manylinux_2_28 has no glslc package. Pinned, not tracking main:
@@ -471,24 +519,23 @@ class ShellCmd:
         """
         tofolder_resolved = Path(tofolder).resolve()
 
-        def safe_extract_tar(members: list[tarfile.TarInfo], dest: Path) -> list[tarfile.TarInfo]:
-            """Validate tar members before extraction"""
-            for member in members:
-                member_path = (dest / member.name).resolve()
-                if not str(member_path).startswith(str(dest)):
-                    raise ValueError(f"Attempted path traversal in tar: {member.name}")
-            return members
+        def inside(path: Path) -> bool:
+            # is_relative_to, not a string prefix: "dest_evil/" starts with "dest".
+            return path == tofolder_resolved or path.is_relative_to(tofolder_resolved)
 
         if tarfile.is_tarfile(archive):
             with tarfile.open(archive) as tar:
-                safe_members = safe_extract_tar(tar.getmembers(), tofolder_resolved)
-                tar.extractall(tofolder_resolved, members=safe_members)
+                for member in tar.getmembers():
+                    if not inside((tofolder_resolved / member.name).resolve()):
+                        raise ValueError(f"Attempted path traversal in tar: {member.name}")
+                # filter="data" also refuses absolute and escaping links, device
+                # files and setuid bits, which the name check above does not cover.
+                tar.extractall(tofolder_resolved, filter="data")
         elif zipfile.is_zipfile(archive):
             with zipfile.ZipFile(archive) as zip_file:
                 # Validate all zip members before extraction
                 for info in zip_file.infolist():
-                    extracted_path = (tofolder_resolved / info.filename).resolve()
-                    if not str(extracted_path).startswith(str(tofolder_resolved)):
+                    if not inside((tofolder_resolved / info.filename).resolve()):
                         raise ValueError(f"Attempted path traversal in zip: {info.filename}")
                 zip_file.extractall(tofolder_resolved)
         else:
@@ -864,8 +911,7 @@ class AbstractBuilder(ShellCmd):
     repo_url: str
     download_url_template: str
     libs: list[str]
-    # Whether this builder produces a static/dynamic form at all. Most
-    # builders do both; sqlite-vector, for example, is dynamic-only.
+    # Whether this builder produces a static/dynamic form at all.
     produces_static: bool = True
     produces_dynamic: bool = True
     depends_on: list[type["Builder"]]
@@ -1199,6 +1245,9 @@ class AbstractBuilder(ShellCmd):
 class Builder(AbstractBuilder):
     """concrete builder class"""
 
+    # versions.toml key holding `version` and its pinned commit
+    pin_key: str = ""
+
     def setup(self) -> None:
         """setup build environment"""
         self.log.info(f"update from {self.name} main repo")
@@ -1250,6 +1299,11 @@ class Builder(AbstractBuilder):
                 f"would silently use the wrong commit. Run 'make reset' to "
                 f"clean and rebuild."
             )
+        try:
+            verify_commit(self.src_dir, self.pin_key, self.version)
+        except RuntimeError as e:
+            self.remove(self.src_dir)  # do not leave an unverified tree for the next build
+            self.fail(str(e))
 
     def takes_ggml_patches(self) -> bool:
         """True when ggml-*.patch apply to this tree; they target upstream ggml's layout."""
@@ -1420,10 +1474,32 @@ class GgmlBuilder(Builder):
             options["GGML_OPENMP"] = "ON" if getenv("GGML_OPENMP") else "OFF"
             self.log.info(f"  GGML_OPENMP={options['GGML_OPENMP']}")
 
+    def _apply_cpu_options(self, options: dict[str, Any]) -> None:
+        """GGML_OPENMP, GGML_NATIVE and GGML_CPU_ALL_VARIANTS, for every ggml this project builds.
+
+        Upstream defaults GGML_NATIVE to ON unless cross-compiling, so any
+        builder that compiles ggml-cpu without it targets the build machine.
+        """
+        self._apply_openmp(options)
+
+        # GGML_NATIVE: optimize for the build machine's CPU. Must be OFF
+        # for portable/CI wheels and when GGML_CPU_ALL_VARIANTS is used.
+        if os.environ.get("GGML_NATIVE") is not None:
+            options["GGML_NATIVE"] = "ON" if getenv("GGML_NATIVE") else "OFF"
+            self.log.info(f"  GGML_NATIVE={options['GGML_NATIVE']}")
+
+        # CPU all-variants: build ggml-cpu for multiple x86 ISAs (AVX, AVX2,
+        # AVX512, etc.) so the optimal one is selected at runtime. Requires
+        # GGML_BACKEND_DL (set automatically by build_shared).
+        if getenv("GGML_CPU_ALL_VARIANTS", default=False):
+            options["GGML_CPU_ALL_VARIANTS"] = "ON"
+            options["GGML_NATIVE"] = "OFF"
+            self.log.info("Enabling CPU all-variants (multi-ISA)")
+
     def _ggml_max_name_flags(self, backend_options: dict[str, Any]) -> dict[str, str]:
         """CMake options compiling every ggml language with SD's GGML_MAX_NAME, or {} when unused.
 
-        Only meaningful when SD shares llama.cpp's ggml; see the note on
+        SD shares llama.cpp's ggml; see the note on
         `StableDiffusionCppBuilder.GGML_MAX_NAME` for what a mismatch does to
         `struct ggml_tensor`.
 
@@ -1433,8 +1509,6 @@ class GgmlBuilder(Builder):
         `.cu` files got the default 64; they are added only when that backend
         is on, to avoid CMake's unused-variable warning.
         """
-        if not StableDiffusionCppBuilder.uses_shared_ggml():
-            return {}
         define = f"-DGGML_MAX_NAME={StableDiffusionCppBuilder.GGML_MAX_NAME}"
         langs = ["C", "CXX"]
         langs += [
@@ -1451,6 +1525,7 @@ class LlamaCppBuilder(GgmlBuilder):
     """build llama.cpp"""
 
     name: str = "llama.cpp"
+    pin_key: str = "llama_cpp"
     version: str = LLAMACPP_VERSION
     repo_url: str = "https://github.com/ggml-org/llama.cpp.git"
     # llama.cpp installs ggml as a split build: the unified `ggml` plus
@@ -1504,23 +1579,7 @@ class LlamaCppBuilder(GgmlBuilder):
             else:
                 self.log.info("Enabling BLAS backend")
 
-        self._apply_openmp(options)
-
-        # GGML_NATIVE: optimize for the build machine's CPU. Must be OFF
-        # for portable/CI wheels and when GGML_CPU_ALL_VARIANTS is used.
-        ggml_native = os.environ.get("GGML_NATIVE")
-        if ggml_native is not None:
-            options["GGML_NATIVE"] = "ON" if getenv("GGML_NATIVE") else "OFF"
-            self.log.info(f"  GGML_NATIVE={options['GGML_NATIVE']}")
-
-        # CPU all-variants: build ggml-cpu for multiple x86 ISAs (AVX, AVX2,
-        # AVX512, etc.) so the optimal one is selected at runtime. Requires
-        # GGML_BACKEND_DL (set automatically by build_shared).
-        if getenv("GGML_CPU_ALL_VARIANTS", default=False):
-            options["GGML_CPU_ALL_VARIANTS"] = "ON"
-            options["GGML_NATIVE"] = "OFF"
-            self.log.info("Enabling CPU all-variants (multi-ISA)")
-
+        self._apply_cpu_options(options)
         return options
 
     def copy_backend_libs(self) -> None:
@@ -1549,154 +1608,17 @@ class LlamaCppBuilder(GgmlBuilder):
         # mtmd (multimodal) headers.
         self.glob_copy(self.src_dir / "tools" / "mtmd", self.include, patterns=["*.h"])
         self._copy_licenses()
-        # cpp-httplib sources, compiled into the embedded server extension.
-        httplib_include = self.include / "cpp-httplib"
-        httplib_include.mkdir(exist_ok=True)
-        self.glob_copy(
-            self.src_dir / "vendor" / "cpp-httplib", httplib_include, patterns=["httplib.h", "httplib.cpp", "LICENSE"]
-        )
-
-    @property
-    def webui_assets_dir(self) -> Path:
-        """Committed, gzipped web UI snapshot served by the embedded server."""
-        return self.project.cwd / "src" / "inferna" / "llama" / "server" / "assets" / "webui"
-
-    @staticmethod
-    def _gzip_to(data: bytes, out_path: Path) -> None:
-        """Write `data` gzipped to `out_path` reproducibly (mtime=0)."""
-        import gzip
-
-        with gzip.GzipFile(filename="", mode="wb", fileobj=open(out_path, "wb"), compresslevel=9, mtime=0) as fo:
-            fo.write(data)
-
-    def _copy_webui_assets(self) -> None:
-        """Provision the embedded server's web UI for the wheel (build-time).
-
-        As of upstream b9352 the prebuilt SPA no longer ships in the llama.cpp
-        source tree, so the snapshot is fetched separately and committed under
-        ``src/inferna/llama/server/assets/webui/`` (see ``fetch_webui_assets``
-        / ``manage.py fetch-webui``). The build is therefore offline:
-
-        1. If the committed gzipped snapshot is present, use it as-is.
-        2. Otherwise, for older pins that still carry ``tools/server/public/``,
-           regenerate the snapshot from the source tree.
-        3. Otherwise warn — the build proceeds without a web UI.
-        """
-        dst = self.webui_assets_dir
-        committed = [dst / f"{name}.gz" for name in LLAMACPP_WEBUI_ASSETS[:3]]
-        if all(p.exists() for p in committed):
-            self.log.info(
-                f"webui: using committed snapshot in {dst} ({self._webui_snapshot_version() or 'unversioned'})"
-            )
-            return
-
-        # Fallback for older pins that still ship the prebuilt SPA in-tree.
-        legacy = [
-            self.src_dir / "tools" / "server" / "public",
-            self.src_dir / "examples" / "server" / "public",
-        ]
-        src = next((p for p in legacy if p.exists()), None)
-        if src is None:
-            self.log.warning(
-                f"webui: no committed snapshot in {dst} and no in-tree SPA under {self.src_dir} "
-                f"(checked {[str(p.relative_to(self.src_dir)) for p in legacy]}); the embedded "
-                f"server's web UI will be unavailable. Run `python scripts/manage.py fetch_webui` "
-                f"to download and commit a snapshot."
-            )
-            return
-
-        dst.mkdir(parents=True, exist_ok=True)
-        for name in LLAMACPP_WEBUI_ASSETS[:3]:
-            if not (src / name).exists():
-                raise FileNotFoundError(
-                    f"required webui asset missing: {src / name}. LLAMACPP_VERSION={self.version} may not include it."
-                )
-        for name in LLAMACPP_WEBUI_ASSETS:
-            in_path = src / name
-            if not in_path.exists():
-                continue
-            data = in_path.read_bytes()
-            self._gzip_to(data, dst / f"{name}.gz")
-            self.log.info(f"webui asset: {name} ({len(data)} -> {(dst / f'{name}.gz').stat().st_size} bytes)")
-
-    def _webui_snapshot_version(self) -> str | None:
-        """Read the recorded UI snapshot version, if any."""
-        vf = self.webui_assets_dir / "VERSION"
-        return vf.read_text().strip() if vf.exists() else None
-
-    def fetch_webui_assets(self, version: Optional[str] = None) -> None:
-        """Download the prebuilt web UI from the HF bucket and commit a snapshot.
-
-        Tries the requested/pinned build number first, then falls back to
-        ``latest`` (the bucket does not publish every build). Verifies the
-        SHA256 checksums when the bucket provides them, gzips each asset
-        reproducibly, and writes the snapshot plus a ``VERSION`` marker into
-        ``webui_assets_dir``. This is a maintenance step, run on llama.cpp
-        bumps — not part of the per-wheel build.
-        """
-        import hashlib
-        import tempfile
-        import urllib.error
-
-        pinned = version or LLAMACPP_WEBUI_VERSION
-        candidates = [pinned, "latest"] if pinned != "latest" else ["latest"]
-
-        with tempfile.TemporaryDirectory() as tmp:
-            tmpdir = Path(tmp)
-            resolved = None
-            for tag in candidates:
-                base = f"{LLAMACPP_WEBUI_HF_BASE}/{tag}"
-                self.log.info(f"webui: trying {tag} from {base}")
-                try:
-                    for name in LLAMACPP_WEBUI_ASSETS:
-                        urlretrieve(f"{base}/{name}?download=true", tmpdir / name)
-                    # Best-effort checksum verification.
-                    try:
-                        urlretrieve(f"{base}/checksums.txt?download=true", tmpdir / "checksums.txt")
-                        sums = {}
-                        for line in (tmpdir / "checksums.txt").read_text().splitlines():
-                            parts = line.split()
-                            if len(parts) == 2:
-                                sums[parts[1]] = parts[0].lower()
-                        for name in LLAMACPP_WEBUI_ASSETS:
-                            if name in sums:
-                                got = hashlib.sha256((tmpdir / name).read_bytes()).hexdigest()
-                                if got != sums[name]:
-                                    raise RuntimeError(f"checksum mismatch for {name} at {tag}")
-                        self.log.info(f"webui: checksums verified for {tag}")
-                    except urllib.error.HTTPError:
-                        self.log.warning(f"webui: no checksums.txt at {tag}; skipping verification")
-                    resolved = tag
-                    break
-                except urllib.error.HTTPError as e:
-                    self.log.warning(f"webui: {tag} unavailable ({e.code}); trying next candidate")
-
-            if resolved is None:
-                raise RuntimeError(
-                    f"webui: could not fetch assets for any of {candidates} from {LLAMACPP_WEBUI_HF_BASE}"
-                )
-
-            dst = self.webui_assets_dir
-            dst.mkdir(parents=True, exist_ok=True)
-            for name in LLAMACPP_WEBUI_ASSETS:
-                data = (tmpdir / name).read_bytes()
-                self._gzip_to(data, dst / f"{name}.gz")
-                self.log.info(f"webui asset: {name} ({len(data)} -> {(dst / f'{name}.gz').stat().st_size} bytes)")
-            (dst / "VERSION").write_text(f"{resolved}\n")
-            self.log.info(f"webui: committed snapshot {resolved} to {dst}")
 
     def build(self, shared: bool = False) -> None:
         """main build function"""
         if not self.src_dir.exists():
             self.setup()
-        else:
-            self.verify_checkout()
+        self.verify_checkout()
         self.log.info(f"building {self.name}")
         self._apply_source_patches()
         self.prefix.mkdir(exist_ok=True)
         self.include.mkdir(exist_ok=True)
         self._copy_headers()
-        self._copy_webui_assets()
 
         # Get backend-specific CMake options
         backend_options = self.get_backend_cmake_options()
@@ -1715,7 +1637,7 @@ class LlamaCppBuilder(GgmlBuilder):
             CMAKE_C_VISIBILITY_PRESET="hidden",
             CMAKE_VISIBILITY_INLINES_HIDDEN=True,
             LLAMA_CURL=False,
-            LLAMA_OPENSSL=False,  # the embedded server compiles cpp-httplib itself, without SSL
+            LLAMA_OPENSSL=False,
             LLAMA_BUILD_SERVER=False,  # Server requires httplib
             LLAMA_BUILD_TESTS=False,  # Tests require httplib
             LLAMA_BUILD_EXAMPLES=False,  # Don't need examples
@@ -1753,14 +1675,12 @@ class LlamaCppBuilder(GgmlBuilder):
         # but skip the copy_lib steps which look for .a files.
         if not self.src_dir.exists():
             self.setup()
-        else:
-            self.verify_checkout()
+        self.verify_checkout()
         self.log.info(f"building {self.name} (shared)")
         self._apply_source_patches()
         self.prefix.mkdir(exist_ok=True)
         self.include.mkdir(exist_ok=True)
         self._copy_headers()
-        self._copy_webui_assets()
 
         backend_options = self.get_backend_cmake_options()
         # GGML_NATIVE is incompatible with GGML_BACKEND_DL; disable it
@@ -1997,12 +1917,6 @@ class LlamaCppBuilder(GgmlBuilder):
             self.include.mkdir(exist_ok=True)
             self._copy_headers()
 
-        # Webui assets (independent of pre-built libs — they live in the source
-        # tree). Ensure the source checkout exists so we can read them.
-        if not self.src_dir.exists():
-            self.setup()
-        self._copy_webui_assets()
-
         url = self._release_url()
         if url is None:
             raise RuntimeError(
@@ -2173,6 +2087,7 @@ class WhisperCppBuilder(GgmlBuilder):
     """build whisper.cpp"""
 
     name: str = "whisper.cpp"
+    pin_key: str = "whisper_cpp"
     version: str = WHISPERCPP_VERSION
     repo_url: str = "https://github.com/ggml-org/whisper.cpp"
     # whisper.cpp ships a single combined `ggml` lib (no split partials).
@@ -2213,7 +2128,7 @@ class WhisperCppBuilder(GgmlBuilder):
                 options["GGML_BLAS_VENDOR"] = blas_vendor
             self.log.info(f"Enabling BLAS backend{sfx}")
 
-        self._apply_openmp(options)
+        self._apply_cpu_options(options)
         return options
 
     INJECT_GGML = Path(__file__).resolve().parent / "cmake" / "whisper-use-llama-ggml.cmake"
@@ -2244,8 +2159,7 @@ class WhisperCppBuilder(GgmlBuilder):
         """whisper.cpp main build function"""
         if not self.src_dir.exists():
             self.setup()
-        else:
-            self.verify_checkout()
+        self.verify_checkout()
         self.log.info(f"building {self.name}")
         self._apply_source_patches()
         self.prefix.mkdir(exist_ok=True)
@@ -2285,10 +2199,10 @@ class StableDiffusionCppBuilder(GgmlBuilder):
     """build stable-diffusion.cpp"""
 
     name: str = "stable-diffusion.cpp"
+    pin_key: str = "stable_diffusion_cpp"
     version: str = SDCPP_VERSION
     repo_url: str = "https://github.com/leejet/stable-diffusion.cpp.git"
-    # SD installs only its own lib; ggml comes from llama.cpp when
-    # SD_USE_VENDORED_GGML=0, otherwise from SD's vendored copy.
+    # SD installs only its own lib; ggml comes from llama.cpp.
     base_libs: list[str] = ["stable-diffusion"]
     extra_libs: list[str] = []
     # Vendored code compiled into libstable-diffusion.a. nlohmann/json is staged by
@@ -2313,8 +2227,7 @@ class StableDiffusionCppBuilder(GgmlBuilder):
 
     # stable-diffusion.cpp raises GGML_MAX_NAME (`add_definitions()` near the top
     # of its CMakeLists.txt) because its tensor names are long. llama.cpp
-    # defaults to 64. When SD shares llama.cpp's ggml dylibs
-    # (SD_USE_VENDORED_GGML=0, which is every GPU build) both sides must be
+    # defaults to 64. SD shares llama.cpp's ggml, so both sides must be
     # compiled with the *same* value: `name` is an inline `char[GGML_MAX_NAME]`
     # in `struct ggml_tensor`, so a mismatch moves every field after it. `extra`
     # is the field right after `name` and the last one, so SD writing
@@ -2341,8 +2254,6 @@ class StableDiffusionCppBuilder(GgmlBuilder):
         The failure mode it guards against is silent memory corruption, not a
         compile error, so it fails the build rather than warning.
         """
-        if not self.uses_shared_ggml():
-            return
         cmakelists = self.src_dir / "CMakeLists.txt"
         if not cmakelists.exists():
             return
@@ -2368,23 +2279,8 @@ class StableDiffusionCppBuilder(GgmlBuilder):
                 f"llama.cpp so its ggml picks up the new value."
             )
 
-    @staticmethod
-    def uses_shared_ggml() -> bool:
-        """Return True when SD is configured to share llama.cpp's ggml.
-
-        ``SD_USE_VENDORED_GGML`` is the only switch for SD's ggml. Upstream's
-        ``SD_USE_UPSTREAM_GGML`` and ``SD_GGML_SOURCE_DIR`` are derived from it
-        in `_ggml_options` and are never set directly; see
-        docs/build_backends.md.
-
-        Sharing is the default, matching CMakeLists.txt: ``SD_USE_VENDORED_GGML``
-        defaults to OFF, and any value other than ``0`` opts into SD's vendored copy.
-        """
-        return os.environ.get("SD_USE_VENDORED_GGML", "0") == "0"
-
     def takes_ggml_patches(self) -> bool:
-        # Shared mode compiles llama.cpp's already-patched tree. Vendored mode
-        # compiles leejet's fork, which upstream-ggml patches do not match.
+        # SD compiles llama.cpp's ggml tree, which LlamaCppBuilder already patched.
         return False
 
     def get_backend_cmake_options(self) -> dict[str, Any]:
@@ -2410,25 +2306,19 @@ class StableDiffusionCppBuilder(GgmlBuilder):
             self._apply_hip_archs(options)
         self._set_backend(options, "SD_OPENCL", opencl, "OpenCL", sfx)
 
-        self._apply_openmp(options)
+        self._apply_cpu_options(options)
         return options
 
     def _ggml_options(self) -> dict[str, Any]:
         """CMake options selecting the ggml tree SD compiles against.
 
-        Shared mode: the extension links llama.cpp's ggml libs, so SD must
-        compile against the same headers or `ggml_op`/`ggml_type` enum values
+        The extension links llama.cpp's ggml, so SD must compile against the
+        same headers or `ggml_op`/`ggml_type` enum values
         diverge and SD builds graphs with wrong op ids. `SD_GGML_SOURCE_DIR`
         selects that tree; `SD_USE_UPSTREAM_GGML` compiles out the calls into
         leejet's ggml fork (INT8 ConvRot, native FP8, SageAttention), which
         upstream ggml lacks.
-
-        Both are CMake cache variables, so vendored mode passes them too:
-        omitting them keeps whatever an earlier shared configure cached.
         """
-        if not self.uses_shared_ggml():
-            return {"SD_USE_UPSTREAM_GGML": False, "SD_GGML_SOURCE_DIR": str(self.src_dir / "ggml")}
-
         # Both options arrived in master-883 (#1999). An older pin ignores them
         # and silently compiles the fork ggml, so fail instead.
         if not (self.src_dir / "cmake" / "ggml.cmake").exists():
@@ -2436,13 +2326,9 @@ class StableDiffusionCppBuilder(GgmlBuilder):
                 f"{self.name} {self.version} predates SD_GGML_SOURCE_DIR (master-883); "
                 f"it cannot be built against llama.cpp's ggml. Pin master-883 or later."
             )
-        # The extension links llama.cpp's ggml either way, so building SD's fork
-        # instead would leave fork-only symbols undefined and op ids mismatched.
         llama_ggml = self.project.src / "llama.cpp" / "ggml"
         if not llama_ggml.exists():
-            raise RuntimeError(
-                f"Cannot share ggml: {llama_ggml} is missing. Build llama.cpp first, or pass --sd-vendored-ggml."
-            )
+            raise RuntimeError(f"Cannot share ggml: {llama_ggml} is missing. Build llama.cpp first.")
         return {"SD_USE_UPSTREAM_GGML": True, "SD_GGML_SOURCE_DIR": str(llama_ggml)}
 
     def _drop_build_dir_on_ggml_change(self, ggml_options: dict[str, Any]) -> None:
@@ -2464,12 +2350,10 @@ class StableDiffusionCppBuilder(GgmlBuilder):
         """stable-diffusion.cpp main build function"""
         if not self.src_dir.exists():
             self.setup()
-        else:
-            self.verify_checkout()
+        self.verify_checkout()
         self.log.info(f"building {self.name}")
 
-        # Default path; --sd-vendored-ggml compiles and links SD's own ggml.
-        self._verify_ggml_max_name()  # no-op in vendored mode
+        self._verify_ggml_max_name()
         ggml_options = self._ggml_options()
         self._drop_build_dir_on_ggml_change(ggml_options)
 
@@ -2508,58 +2392,6 @@ class StableDiffusionCppBuilder(GgmlBuilder):
         self.cmake_build(build_dir=self.build_dir, release=True)
         self.cmake_install(build_dir=self.build_dir, prefix=self.prefix)
         self.copy_lib(self.build_dir, ".", "stable-diffusion", self.lib)
-
-
-class SqliteVectorBuilder(Builder):
-    """Stage sqlite-vector sources into thirdparty/ for the project CMake build.
-
-    The `vector` shared library itself is compiled by the top-level
-    CMakeLists.txt (see the `vector` target), which expects the C/H sources
-    flat under `thirdparty/sqlite-vector/`. This builder is responsible only
-    for fetching the upstream repo at the pinned version and copying the
-    needed files into that layout.
-    """
-
-    name: str = "sqlite-vector"
-    version: str = SQLITEVECTOR_VERSION
-    repo_url: str = "https://github.com/sqliteai/sqlite-vector.git"
-    libs: list[str] = ["vector"]
-    # SQLite loadable extensions have no static form, and the shared form is
-    # produced by the top-level CMake build, not by this builder.
-    produces_static: bool = False
-    produces_dynamic: bool = False
-
-    @property
-    def thirdparty_dest(self) -> Path:
-        """Flat-layout staging dir consumed by CMakeLists.txt (`_VECTOR_SRC_DIR`)."""
-        return self.project.thirdparty / self.name
-
-    def build(self, shared: bool = True) -> None:
-        """Stage upstream sources into `thirdparty/sqlite-vector/`."""
-        if not self.src_dir.exists():
-            self.setup()
-        else:
-            self.verify_checkout()
-        # Patch the checkout, so the staged copy below carries the fixes.
-        self._apply_source_patches()
-        dest = self.thirdparty_dest
-        self.log.info(f"staging {self.name} sources into {dest}")
-
-        if dest.exists():
-            self.remove(dest)
-        dest.mkdir(parents=True, exist_ok=True)
-
-        # Core extension sources/headers live in upstream `src/`.
-        self.glob_copy(self.src_dir / "src", dest, patterns=["*.c", "*.h"])
-        # Apache-2.0 requires the license to travel with redistributed code.
-        self.glob_copy(self.src_dir, dest, patterns=["LICENSE.md"])
-
-        # SQLite amalgamation headers and fp16 helper live in upstream `libs/`.
-        libs_src = self.src_dir / "libs"
-        self.glob_copy(libs_src, dest, patterns=["sqlite3.h", "sqlite3ext.h"])
-        fp16_src = libs_src / "fp16"
-        if fp16_src.exists():
-            self.copy(fp16_src, dest / "fp16")
 
 
 # ----------------------------------------------------------------------------
@@ -2868,7 +2700,7 @@ class MetaCommander(type):
 class Application(ShellCmd, metaclass=MetaCommander):
     """inferna build manager"""
 
-    version: str = "0.0.4"
+    version: str = ""  # set from pyproject.toml in __init__
     epilog: str = ""
     default_args: list[str] = ["--help"]
     project: Project
@@ -2878,6 +2710,7 @@ class Application(ShellCmd, metaclass=MetaCommander):
 
     def __init__(self) -> None:
         self.project = Project()
+        self.version = project_version()
         self.log = logging.getLogger(self.__class__.__name__)
 
     def parse_args(self) -> argparse.ArgumentParser:
@@ -2946,24 +2779,12 @@ class Application(ShellCmd, metaclass=MetaCommander):
     @opt("-w", "--whisper-cpp", "build whisper-cpp")
     @opt("-d", "--stable-diffusion", "build stable-diffusion")
     @opt("-l", "--llama-cpp", "build llama-cpp")
-    @opt("-v", "--sqlite-vector", "build sqlite-vector")
     @opt("-s", "--shared", "build shared libraries")
     @opt("-a", "--all", "build all")
     @opt("-D", "--deps-only", "build dependencies only, skip editable install")
     @opt("--dynamic", "-Y", "download pre-built llama.cpp release (dynamic linking)")
     @option(
         "--no-sd-examples", help="skip building stable-diffusion.cpp examples (sd-cli, sd-server)", action="store_true"
-    )
-    @option(
-        "--sd-shared-ggml",
-        help="link stable-diffusion against llama.cpp's ggml (default; kept for explicitness)",
-        action="store_true",
-    )
-    @option(
-        "--sd-vendored-ggml",
-        help="fallback: build and link stable-diffusion's own ggml fork instead of llama.cpp's "
-        "(sets SD_USE_VENDORED_GGML=1)",
-        action="store_true",
     )
     @option(
         "--llama-version",
@@ -2979,11 +2800,6 @@ class Application(ShellCmd, metaclass=MetaCommander):
         "--sd-version",
         default=SDCPP_VERSION,
         help=f"stable-diffusion.cpp version (default: {SDCPP_VERSION})",
-    )
-    @option(
-        "--vector-version",
-        default=SQLITEVECTOR_VERSION,
-        help=f"sqlite-vector version (default: {SQLITEVECTOR_VERSION})",
     )
     def do_build(self, args: argparse.Namespace) -> None:
         """build packages"""
@@ -3015,17 +2831,11 @@ class Application(ShellCmd, metaclass=MetaCommander):
         if args.cpu_all_variants:
             os.environ["GGML_CPU_ALL_VARIANTS"] = "1"
 
-        if args.sd_vendored_ggml:
-            os.environ["SD_USE_VENDORED_GGML"] = "1"
-        elif args.sd_shared_ggml:
-            os.environ["SD_USE_VENDORED_GGML"] = "0"
-
         # Map builder classes to their version arguments
         builder_versions = {
             LlamaCppBuilder: args.llama_version,
             WhisperCppBuilder: args.whisper_version,
             StableDiffusionCppBuilder: args.sd_version,
-            SqliteVectorBuilder: args.vector_version,
         }
 
         _builders = []
@@ -3035,7 +2845,6 @@ class Application(ShellCmd, metaclass=MetaCommander):
                 LlamaCppBuilder,
                 WhisperCppBuilder,
                 StableDiffusionCppBuilder,
-                SqliteVectorBuilder,
             ]
         else:
             if args.llama_cpp:
@@ -3044,8 +2853,6 @@ class Application(ShellCmd, metaclass=MetaCommander):
                 _builders.append(WhisperCppBuilder)
             if args.stable_diffusion:
                 _builders.append(StableDiffusionCppBuilder)
-            if args.sqlite_vector:
-                _builders.append(SqliteVectorBuilder)
 
         for BuilderClass in _builders:
             version = builder_versions.get(BuilderClass)
@@ -3053,28 +2860,16 @@ class Application(ShellCmd, metaclass=MetaCommander):
             if args.dynamic and BuilderClass == LlamaCppBuilder:
                 assert isinstance(builder, LlamaCppBuilder)
                 asset = builder._release_asset_name()
-                # When SD shares llama.cpp's ggml, the shared libs must be
-                # built with SD's GGML_MAX_NAME so ggml_tensor's layout matches
-                # what SD was compiled with. Upstream pre-built releases use
-                # the default (64), so skip them and build from source to
-                # propagate the define.
-                if asset is None or StableDiffusionCppBuilder.uses_shared_ggml():
-                    if asset is not None:
-                        self.log.info(
-                            "SD_USE_VENDORED_GGML=0: building llama.cpp from "
-                            f"source to propagate GGML_MAX_NAME="
-                            f"{StableDiffusionCppBuilder.GGML_MAX_NAME} "
-                            "(skipping upstream pre-built release)"
-                        )
-                    else:
-                        self.log.warning(
-                            "No pre-built dynamic release available for this "
-                            "platform/backend combo, building from source with "
-                            "BUILD_SHARED_LIBS=ON"
-                        )
-                    builder.build_shared()
-                else:
-                    builder.download_release()
+                # SD shares llama.cpp's ggml, so the shared libs must be built
+                # with SD's GGML_MAX_NAME. Upstream pre-built releases use the
+                # default (64), so always build from source.
+                if asset is not None:
+                    self.log.info(
+                        "building llama.cpp from source to propagate GGML_MAX_NAME="
+                        f"{StableDiffusionCppBuilder.GGML_MAX_NAME} "
+                        "(skipping upstream pre-built release)"
+                    )
+                builder.build_shared()
             else:
                 kwargs = {}
                 if isinstance(builder, StableDiffusionCppBuilder) and args.no_sd_examples:
@@ -3109,15 +2904,8 @@ class Application(ShellCmd, metaclass=MetaCommander):
                 return f"{major.group(1)}.{minor.group(1)}.{patch.group(1)}"
             return None
 
-        # By default, all backends link against llama.cpp's ggml (both static
-        # and dynamic builds). When SD_USE_VENDORED_GGML=1, stable-diffusion.cpp
-        # uses its own vendored ggml instead, so we report that version.
-        #
-        # Read ggml versions from each builder's source tree.  Collect all
-        # versions first so we can determine the canonical (llama.cpp) one.
-        # Search multiple paths: the build source tree (always present after
-        # build()), then the sd.cpp vendored copy (as a last-resort reference
-        # for the ggml ABI version when llama.cpp sources were cleaned up).
+        # All three projects link llama.cpp's ggml, so report its version for
+        # each. Each tree's own ggml/ is the fallback when llama.cpp's is absent.
         ggml_versions: dict[type, str | None] = {}
         for BuilderClass in builder_versions:
             ggml_versions[BuilderClass] = _read_ggml_version(build_dir / BuilderClass.name / "ggml" / "CMakeLists.txt")
@@ -3128,7 +2916,6 @@ class Application(ShellCmd, metaclass=MetaCommander):
         # shares the same version as llama.cpp's.
         if not llama_ggml_version:
             llama_ggml_version = ggml_versions.get(WhisperCppBuilder)
-        sd_uses_vendored_ggml = not StableDiffusionCppBuilder.uses_shared_ggml()
 
         for BuilderClass, version in builder_versions.items():
             name = BuilderClass.name.replace(".", "_").replace("-", "_")
@@ -3136,16 +2923,13 @@ class Application(ShellCmd, metaclass=MetaCommander):
 
             ggml_ver = ggml_versions[BuilderClass]
             if ggml_ver is not None:
-                use_vendored = sd_uses_vendored_ggml and BuilderClass == StableDiffusionCppBuilder
-                if not use_vendored and llama_ggml_version:
+                if llama_ggml_version:
                     info[f"{name}_ggml_version"] = llama_ggml_version
                 else:
                     info[f"{name}_ggml_version"] = ggml_ver
-                    if not use_vendored and not llama_ggml_version:
-                        self.log.warning(
-                            f"Could not determine llama.cpp ggml version; "
-                            f"reporting {BuilderClass.name}'s vendored ggml {ggml_ver}"
-                        )
+                    self.log.warning(
+                        f"Could not determine llama.cpp ggml version; reporting {BuilderClass.name}'s ggml {ggml_ver}"
+                    )
 
         # Build backend config from environment
         def _opt(key: str) -> str | None:
@@ -3207,21 +2991,8 @@ class Application(ShellCmd, metaclass=MetaCommander):
                 LlamaCppBuilder: LLAMACPP_VERSION,
                 WhisperCppBuilder: WHISPERCPP_VERSION,
                 StableDiffusionCppBuilder: SDCPP_VERSION,
-                SqliteVectorBuilder: SQLITEVECTOR_VERSION,
             }
         )
-
-    # ------------------------------------------------------------------------
-    # fetch_webui
-
-    @option(
-        "--webui-version",
-        default=LLAMACPP_WEBUI_VERSION,
-        help=f"web UI build to fetch from the HF bucket (default: {LLAMACPP_WEBUI_VERSION}; falls back to 'latest')",
-    )
-    def do_fetch_webui(self, args: argparse.Namespace) -> None:
-        """download the prebuilt llama.cpp web UI and commit a gzipped snapshot"""
-        LlamaCppBuilder(project=self.project).fetch_webui_assets(version=args.webui_version)
 
     # ------------------------------------------------------------------------
     # fix_macos_vulkan_wheel
@@ -3534,7 +3305,8 @@ class Application(ShellCmd, metaclass=MetaCommander):
         #    /opt/python/cp3* (cp310) cannot import tomllib, which manage.py needs.
         ci_python = sys.executable
         ci_python_bin = Path(ci_python).parent
-        subprocess.check_call([ci_python, "-m", "pip", "install", "cmake", "ninja"])
+        # Pinned: they build the shipped binaries.
+        subprocess.check_call([ci_python, "-m", "pip", "install", "cmake==4.4.5", "ninja==1.13.2"])
 
         # 5. Compose the build env (sourcing oneAPI for SYCL).
         env = os.environ.copy()
@@ -3547,7 +3319,6 @@ class Application(ShellCmd, metaclass=MetaCommander):
         env["CCACHE_DEPEND"] = "1"
         env["CMAKE_C_COMPILER_LAUNCHER"] = "ccache"
         env["CMAKE_CXX_COMPILER_LAUNCHER"] = "ccache"
-        env["SD_USE_VENDORED_GGML"] = "0" if args.dynamic else "1"
         path_prefix = self._CI_LINUX_PATH_PREFIX[args.backend] + [str(ci_python_bin)]
         env["PATH"] = os.pathsep.join(path_prefix + [env.get("PATH", "")])
 
@@ -3737,7 +3508,8 @@ class Application(ShellCmd, metaclass=MetaCommander):
         scripts_dir = Path(sysconfig.get_path("scripts"))
 
         def _install(*pkgs: str) -> None:
-            subprocess.check_call([sys.executable, "-m", "pip", "install", "--quiet", *pkgs])
+            # Pinned (REPAIR_TOOLS): these tools rewrite the shipped binaries.
+            subprocess.check_call([sys.executable, "-m", "pip", "install", "--quiet", *(REPAIR_TOOLS[p] for p in pkgs)])
 
         def _script(name: str) -> str:
             exe = scripts_dir / (f"{name}.exe" if PLATFORM == "Windows" else name)
@@ -3824,7 +3596,7 @@ class Application(ShellCmd, metaclass=MetaCommander):
 
         Replaces the per-backend wheel-* Makefile targets so Windows users
         without `make` can build wheels directly. Sets the same GGML_*,
-        WITH_DYLIB, SD_USE_VENDORED_GGML, CMAKE_CUDA_ARCHITECTURES env-var
+        WITH_DYLIB, CMAKE_CUDA_ARCHITECTURES env-var
         contract that the Makefile recipes used.
         """
         # Per-backend GGML_* flags. cpu sets all backends to 0 explicitly so
@@ -3853,10 +3625,6 @@ class Application(ShellCmd, metaclass=MetaCommander):
             extra["CMAKE_CUDA_ARCHITECTURES"] = os.environ.get("CMAKE_CUDA_ARCHITECTURES", "native")
         if args.dynamic:
             extra["WITH_DYLIB"] = "1"
-            # cpu-dynamic Makefile target intentionally omits this; preserve
-            # that asymmetry.
-            if args.backend != "cpu":
-                extra["SD_USE_VENDORED_GGML"] = "0"
 
         env = os.environ.copy()
         env.update(extra)
@@ -3955,6 +3723,11 @@ class Application(ShellCmd, metaclass=MetaCommander):
             ]
             subprocess.run(clone_cmd, check=True)
             src = tmp_path / "llama.cpp"
+            try:
+                verify_commit(src, builder.pin_key, builder.version)
+            except RuntimeError as e:
+                print(f"ERROR: {e}", file=sys.stderr)
+                sys.exit(1)
 
             expected = tmp_path / "include"
             expected.mkdir()
@@ -3966,12 +3739,6 @@ class Application(ShellCmd, metaclass=MetaCommander):
             (expected / "nlohmann").mkdir(exist_ok=True)
             builder.glob_copy(src / "vendor" / "nlohmann", expected / "nlohmann", patterns=["*.hpp"])
             builder.glob_copy(src / "tools" / "mtmd", expected, patterns=["*.h"])
-            (expected / "cpp-httplib").mkdir(exist_ok=True)
-            builder.glob_copy(
-                src / "vendor" / "cpp-httplib",
-                expected / "cpp-httplib",
-                patterns=["httplib.h", "httplib.cpp", "LICENSE"],
-            )
 
             committed = builder.include
             result = subprocess.run(
@@ -4004,10 +3771,25 @@ class Application(ShellCmd, metaclass=MetaCommander):
     # ------------------------------------------------------------------------
     # clean
 
+    def _require_repo_cwd(self, command: str) -> None:
+        """Exit unless the working directory is the repository holding this manage.py.
+
+        Project paths follow the cwd, so `manage.py clean --reset` run from
+        another directory deleted that directory's .venv, build/ and dist/.
+        """
+        if (self.project.cwd.resolve() / "scripts" / "manage.py") != Path(__file__).resolve():
+            self.log.error(
+                "`%s` acts on the current directory, which is not this repository (%s); run it from there",
+                command,
+                Path(__file__).resolve().parent.parent,
+            )
+            sys.exit(1)
+
     @opt("--reset", "-r", "reset project (removes build/ and thirdparty libs)")
     @opt("--verbose", "-v", "verbose cleaning ops")
     def do_clean(self, args: argparse.Namespace) -> None:
         """clean build artifacts"""
+        self._require_repo_cwd("clean")
         cwd = self.project.cwd
         src = cwd / "src" / "inferna"
         verbose = args.verbose
@@ -4056,17 +3838,6 @@ class Application(ShellCmd, metaclass=MetaCommander):
                 for subdir in ["bin", "lib", "include"]:
                     self.remove(dep_dir / subdir, silent=not verbose)
 
-            # sqlite-vector is staged flat into thirdparty/sqlite-vector/
-            # by SqliteVectorBuilder; wipe the whole staging dir on reset.
-            self.remove(thirdparty / "sqlite-vector", silent=not verbose)
-
-            # CMake installs the sqlite-vector loadable extension here as
-            # part of the editable wheel build; remove the platform-specific
-            # variants so it gets rebuilt cleanly.
-            rag_dir = src / "rag"
-            for ext in ("vector.dylib", "vector.so", "vector.dll"):
-                self.remove(rag_dir / ext, silent=not verbose)
-
         self.log.info("Clean complete")
 
     # ------------------------------------------------------------------------
@@ -4080,7 +3851,6 @@ class Application(ShellCmd, metaclass=MetaCommander):
             ("llama.cpp", build_dir / "llama.cpp"),
             ("whisper.cpp", build_dir / "whisper.cpp"),
             ("sd.cpp", build_dir / "stable-diffusion.cpp"),
-            ("sqlite-vector", build_dir / "sqlite-vector"),
         ]
 
         versions = []
@@ -4114,6 +3884,7 @@ class Application(ShellCmd, metaclass=MetaCommander):
 
         # Handle --snapshot: commit and push with version info
         if args.snapshot:
+            self._require_repo_cwd("info --snapshot")
             if not versions:
                 self.log.error("No dependencies found, cannot create snapshot")
                 return
@@ -4142,10 +3913,14 @@ class Application(ShellCmd, metaclass=MetaCommander):
 
     @opt("--major", "-M", "increment major version (X.0.0)")
     @opt("--minor", "-m", "increment minor version (0.X.0)")
+    @opt("--pre", "-p", "increment the pre-release number (1.0.0a0 -> 1.0.0a1)")
+    @opt("--release", "-r", "drop the pre-release suffix (1.0.0a1 -> 1.0.0)")
     @opt("--dry-run", "-n", "show what would be done without making changes")
     def do_bump(self, args: argparse.Namespace) -> None:
         """bump version and create git tag"""
         import re
+
+        self._require_repo_cwd("bump")
 
         # Files containing version
         pyproject_path = self.project.cwd / "pyproject.toml"
@@ -4161,31 +3936,11 @@ class Application(ShellCmd, metaclass=MetaCommander):
         current_version = version_match.group(1)
         self.log.info(f"Current version: {current_version}")
 
-        # Parse semantic version
-        parts = current_version.split(".")
-        if len(parts) != 3:
-            self.log.error(f"Invalid semantic version format: {current_version}")
-            return
-
         try:
-            major, minor, patch = int(parts[0]), int(parts[1]), int(parts[2])
-        except ValueError:
-            self.log.error(f"Invalid version numbers: {current_version}")
+            new_version = next_version(current_version, args.major, args.minor, args.pre, args.release)
+        except ValueError as e:
+            self.log.error(str(e))
             return
-
-        # Calculate new version
-        if args.major:
-            major += 1
-            minor = 0
-            patch = 0
-        elif args.minor:
-            minor += 1
-            patch = 0
-        else:
-            # Default: patch increment
-            patch += 1
-
-        new_version = f"{major}.{minor}.{patch}"
         self.log.info(f"New version: {new_version}")
 
         if args.dry_run:
@@ -4248,7 +4003,6 @@ class Application(ShellCmd, metaclass=MetaCommander):
             LlamaCppBuilder(),
             WhisperCppBuilder(),
             StableDiffusionCppBuilder(),
-            SqliteVectorBuilder(),
         ]
         for b in builders:
             if not b.libs:

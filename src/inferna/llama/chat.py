@@ -40,7 +40,7 @@ from ..defaults import (
     LLAMA_DEFAULT_SEED,
 )
 from ..utils.platform import resolve_n_threads
-from ..utils.color import green, white, magenta, grey, cyan, red, bold, END, esc, FG_END
+from ..utils.color import green, white, magenta, cyan, bold, END, esc, FG_END
 
 from .llama_cpp import (
     LlamaModel,
@@ -67,12 +67,6 @@ logger = logging.getLogger(__name__)
 SLASH_COMMANDS: Tuple[Tuple[str, str], ...] = (
     ("/help", "show this help message"),
     ("/exit", "exit the chat"),
-    ("/tools", "list the tools available to /agent"),
-    ("/agent", "/agent <task> - run a ReAct agent"),
-    ("/agent-strict", "/agent-strict <task> - run a constrained agent"),
-    ("/agent-contract", "/agent-contract <task> - run a contract agent"),
-    ("/agent-plan", "/agent-plan <task> - run a plan-then-act agent"),
-    ("/agent-reflect", "/agent-reflect <task> - run a reflect-and-revise agent"),
 )
 
 SLASH_COMMAND_NAMES: Tuple[str, ...] = tuple(name for name, _ in SLASH_COMMANDS)
@@ -202,121 +196,6 @@ class Chat:
         self.total_generated_tokens = 0
         self.total_prompt_time = 0.0
         self.total_generation_time = 0.0
-
-        # Lazily-constructed high-level LLM for /agent* commands.
-        # Built on first /agent use so users who never invoke agents
-        # don't pay for a second model handle.
-        self._agent_llm: Any = None
-
-    def _get_agent_llm(self) -> Any:
-        """Lazily build a high-level :class:`inferna.api.LLM` for agent calls.
-
-        Reused across /agent invocations within the same chat session.
-        Constructed with the same model + ctx + ngl the Chat was given.
-        """
-        if self._agent_llm is None:
-            from ..api import GenerationConfig, LLM
-
-            self._agent_llm = LLM(
-                self.model_path,
-                config=GenerationConfig(
-                    n_ctx=self.n_ctx,
-                    n_gpu_layers=self.ngl,
-                    max_tokens=self.max_tokens,
-                    n_threads=self.n_threads,
-                    n_threads_batch=self.n_threads_batch,
-                ),
-                verbose=False,
-            )
-        return self._agent_llm
-
-    @staticmethod
-    def _render_agent_event(ev: Any) -> None:
-        """Print a single :class:`AgentEvent` to stdout with type-appropriate color.
-
-        ANSWER events print without color (matching normal chat output).
-        Trace events (THOUGHT/ACTION/OBSERVATION/...) print in dim color
-        prefixed with the event type and optional ``source`` tag.
-        """
-        from ..agents.types import EventType
-
-        etype = ev.type
-        content = ev.content or ""
-        source = (ev.metadata or {}).get("source")
-        tag = f"[{etype.value}{' ' + source if source else ''}]"
-
-        if etype == EventType.ANSWER:
-            # Final answer prints uncolored. Composed-agent answers
-            # tag themselves with source="final"; intermediate
-            # planner/worker answers also flow here but are equally
-            # legible without extra styling.
-            if source and source != "final":
-                print(grey(tag), content)
-            else:
-                print(content)
-            return
-
-        if etype == EventType.ERROR:
-            print(red(f"{tag} {content}"), file=sys.stderr)
-            return
-
-        if etype == EventType.THOUGHT:
-            print(cyan(tag), grey(content))
-            return
-        if etype == EventType.ACTION:
-            print(magenta(tag), content)
-            return
-        if etype == EventType.OBSERVATION:
-            print(grey(f"{tag} {content}"))
-            return
-
-        # CONTRACT_CHECK / CONTRACT_VIOLATION / future types: render
-        # as a generic trace line so we never silently drop events.
-        print(grey(f"{tag} {content}"))
-
-    def _run_agent_command(self, kind: str, task: str) -> None:
-        """Execute one /agent* slash command.
-
-        Streams events from :func:`inferna.agents.stream_agent`,
-        rendering each via :meth:`_render_agent_event`. The final
-        answer is appended to the chat history so subsequent turns
-        can reference it.
-        """
-        from ..agents import stream_agent
-        from ..agents.types import EventType
-
-        if not task.strip():
-            print(f"usage: /agent{('-' + kind) if kind != 'react' else ''} <task>")
-            return
-
-        llm = self._get_agent_llm()
-        # Echo the task as a user message in the transcript so chat
-        # history reflects what the agent was asked to do.
-        self.messages.append({"role": "user", "content": task})
-
-        final_answer = ""
-        try:
-            for ev in stream_agent(kind, llm, task):
-                self._render_agent_event(ev)
-                if ev.type == EventType.ANSWER:
-                    src = (ev.metadata or {}).get("source")
-                    # For composed kinds (plan/reflect) only the
-                    # "final" answer is the canonical reply. For
-                    # simple kinds there's no source tag, so any
-                    # ANSWER is the final.
-                    if src in (None, "final"):
-                        final_answer = ev.content or ""
-        except KeyboardInterrupt:
-            print(FG_END)
-            return
-        except Exception as e:  # noqa: BLE001
-            print(red(f"agent error: {e}"), file=sys.stderr)
-            # Roll back the user echo so a bad command doesn't poison history.
-            self.messages.pop()
-            return
-
-        if final_answer:
-            self.messages.append({"role": "assistant", "content": final_answer})
 
     def _apply_template(
         self,
@@ -487,8 +366,7 @@ class Chat:
         # Enable readline-style line editing and persistent history
         # (up/down arrows cycle through prior turns, Ctrl-R reverse
         # search, etc.). Gracefully no-ops on platforms without
-        # readline. Uses a separate history file from `inferna rag` so
-        # the two REPLs don't pollute each other.
+        # readline.
         from .._internal.readline import setup_history, history_path_for, setup_completer
 
         setup_history(history_path_for("chat"))
@@ -532,43 +410,6 @@ class Chat:
                         continue
                     if cmd == "/exit":
                         break
-
-                    if cmd == "/tools":
-                        # Lazy-import so users who never list/use tools don't
-                        # pay the import cost on chat start.
-                        from ..agents.tools import DEMO_TOOLS
-
-                        if not DEMO_TOOLS:
-                            print("(no tools registered)")
-                            continue
-                        width = max(len(t.name) for t in DEMO_TOOLS)
-                        print("available tools (for /agent*):")
-                        for t in DEMO_TOOLS:
-                            # First non-empty line of the tool's description
-                            # is conventionally the one-line summary. Avoid
-                            # dumping multi-paragraph docstrings here.
-                            summary = next(
-                                (line.strip() for line in t.description.splitlines() if line.strip()),
-                                "",
-                            )
-                            print(f"  {cyan(t.name.ljust(width))}  {summary}")
-                        continue
-
-                    # /agent and /agent-* family
-                    if cmd == "/agent" or cmd.startswith("/agent-"):
-                        agent_kind_map = {
-                            "/agent": "react",
-                            "/agent-strict": "constrained",
-                            "/agent-contract": "contract",
-                            "/agent-plan": "plan",
-                            "/agent-reflect": "reflect",
-                        }
-                        agent_kind = agent_kind_map.get(cmd)
-                        if agent_kind is None:
-                            print(f"unknown agent command: {cmd}")
-                            continue
-                        self._run_agent_command(agent_kind, arg)
-                        continue
 
                     print(f"unknown command: {cmd}")
                     continue

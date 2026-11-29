@@ -1,7 +1,7 @@
 """Public surface of the llama.cpp wrapper.
 
 After the Cython → nanobind migration this is a pure-Python facade that
-re-exports the native bindings (``_llama_native``), pure-Python helpers
+re-exports the native bindings (``inferna._native.llama``), pure-Python helpers
 (``_python_helpers``), and the speculative decoder (``_speculative``).
 
 External callers continue to ``from inferna.llama.llama_cpp import ...`` the
@@ -15,7 +15,7 @@ from __future__ import annotations
 # Native bindings — classes, module-level functions, integer enum constants.
 # ---------------------------------------------------------------------------
 
-from . import _llama_native as _N
+from inferna._native import llama as _N
 
 # Wrapped C++ classes
 LlamaModel = _N.LlamaModel

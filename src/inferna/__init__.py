@@ -40,12 +40,6 @@ from .api import (
     chat_async,
 )
 
-# Tool-calling and cache-info types live in internal modules; re-export
-# at the top level so callers don't reach into _internal.
-from ._internal.function_calling import FunctionCall as FunctionCall
-from ._internal.function_calling import ToolCall as ToolCall
-from ._internal.response_cache import ResponseCacheInfo as ResponseCacheInfo
-
 # Batching
 from .batching import batch_generate, BatchGenerator, BatchRequest, BatchResponse
 

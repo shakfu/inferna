@@ -10,6 +10,8 @@ Inferna runs local text, speech, and image models from Python. It wraps three C+
 
 The bindings use [nanobind](https://github.com/wjakob/nanobind). The package has no required Python dependencies.
 
+Agents, RAG, framework integrations, and the Python and embedded servers are in [cyllama](https://github.com/shakfu/cyllama).
+
 **[Documentation](https://shakfu.github.io/inferna/)** | **[PyPI](https://pypi.org/project/inferna/)** | **[Changelog](CHANGELOG.md)**
 
 ## Relation to cyllama
@@ -22,7 +24,6 @@ They differ in:
 |---|---|---|
 | **Binding layer** | nanobind | Cython |
 | **Release lineage** | `0.1.0` corresponds to cyllama `0.2.14` | -- |
-| **Embedded web UI** | opt-in chat UI, a rebrand of llama.cpp's [llama-server webui](https://github.com/ggml-org/llama.cpp/tree/master/tools/server/webui); `inferna server -w` or `ServerConfig(serve_webui=True)` | built-in servers are API-only |
 | **macOS Intel** | not supported | `cyllama`, `cyllama-vulkan` |
 | **Windows GPU variants** | CI can build them; not released | `cyllama-cuda12`, `cyllama-vulkan` |
 
@@ -40,17 +41,9 @@ Inferna publishes fewer wheels than cyllama, and a release may not include every
 
 - Speculative decoding -- draft-model-accelerated generation
 
-- Agent framework -- ReActAgent, ConstrainedAgent, ContractAgent with tool calling; multi-agent composition (`agent_as_tool`, `TieredAgentTeam`); JSON-Schema constraints on tool args via `Annotated[]` markers; per-tool timeouts and coercion
-
-- RAG -- retrieval-augmented generation with local embeddings and [sqlite-vector](https://github.com/sqliteai/sqlite-vector)
-
 - Speech recognition -- whisper.cpp transcription and translation
 
 - Image and video generation -- stable-diffusion.cpp image, image-edit, and video models
-
-- OpenAI-compatible servers -- EmbeddedServer (cpp-httplib) with SSE streaming and the opt-in web UI, plus a pure-Python PythonServer; both expose chat-completions and embeddings endpoints
-
-- Framework integrations -- OpenAI-style client, LangChain LLM interface
 
 ## Installation
 
@@ -97,27 +90,6 @@ Inferna publishes only **abi3** wheels, built against the CPython stable ABI. Ea
 
 Python 3.10 and 3.11 are not supported. cyllama moved to the same format in `0.3.0`; its `0.2.18` release is the last with per-version wheels for 3.10-3.14.
 
-### Optional integrations
-
-Inferna has no hard dependencies beyond its compiled core. Features that use third-party libraries import them lazily, so install only what you use.
-
-**PDF parsing** (`inferna.rag.PDFLoader`) supports four backends:
-
-| Backend    | Install                          | Strengths                                      | Capabilities                                  |
-|------------|----------------------------------|------------------------------------------------|-----------------------------------------------|
-| `pypdf`    | `pip install pypdf`              | Pure-Python, lightweight, per-page text        | `per_page`                                    |
-| `pymupdf`  | `pip install pymupdf`            | Fast, per-page text, table/image awareness     | `per_page`, `tables`, `images`                |
-| `pdfminer` | `pip install pdfminer.six`       | Pure-Python, layout-aware extraction           | `layout`                                      |
-| `docling`  | `pip install docling`            | Highest quality; OCR, tables, layout, markdown | `ocr`, `tables`, `images`, `layout`, `markdown` (heavy; pulls in torch + CV stack) |
-
-`PDFLoader(backend="auto")`, the default, picks the first installed backend in table order. Select one with `PDFLoader(backend="docling")`, or filter by capability with `PDFLoader(require={"ocr"})`. `inferna.rag.available_pdf_backends()` and `pdf_backend_info(name)` report what is installed.
-
-**Other optional integrations**:
-
-| Feature             | Install                          |
-|---------------------|----------------------------------|
-| Qdrant vector store | `pip install qdrant-client`      |
-
 ### Build from source with a specific backend
 
 A source install has two phases. The sdist excludes the prebuilt `llama.cpp`, `whisper.cpp`, and `stable-diffusion.cpp` libraries (`sdist.exclude` in `pyproject.toml`), so build them first, then build the extension against them:
@@ -152,16 +124,6 @@ inferna chat -m models/llama.gguf --stats              # show session stats on e
 inferna embed -m models/bge-small.gguf -t "hello world" -t "another text"
 inferna embed -m models/bge-small.gguf --dim                        # print dimensions
 inferna embed -m models/bge-small.gguf --similarity "cats" -f corpus.txt --threshold 0.5
-
-# RAG
-inferna rag -m models/llama.gguf -e models/bge-small.gguf -d docs/ -p "How do I configure X?"
-inferna rag -m models/llama.gguf -e models/bge-small.gguf -f file.md   # interactive mode
-inferna rag -m models/llama.gguf -e models/bge-small.gguf -d docs/ --db docs.sqlite -p "..."  # index to persistent DB
-inferna rag -m models/llama.gguf -e models/bge-small.gguf --db docs.sqlite -p "..."           # reuse DB, no re-indexing
-
-# Servers
-inferna server -m models/llama.gguf --port 8080         # OpenAI-compatible API only
-inferna server -m models/llama.gguf --port 8080 -w      # API + browser chat UI at http://127.0.0.1:8080/
 
 # Speech, image, diagnostics
 inferna transcribe -m models/ggml-base.en.bin -f audio.wav
@@ -257,129 +219,6 @@ cache.update(tokens, ngram_min=2, ngram_max=4)
 draft = cache.draft(input_tokens, n_draft=16)
 ```
 
-**Response cache**:
-
-```python
-from inferna import LLM
-
-# 100 entries, 1 hour TTL
-llm = LLM("model.gguf", cache_size=100, cache_ttl=3600, seed=42)
-
-response1 = llm("What is Python?")  # miss: generates
-response2 = llm("What is Python?")  # hit: returns cached response
-
-info = llm.cache_info()  # ResponseCacheInfo(hits=1, misses=1, maxsize=100, currsize=1, ttl=3600)
-llm.cache_clear()
-```
-
-Caching requires a fixed seed; the default random seed makes output non-deterministic. Streaming responses are not cached.
-
-### Framework integrations
-
-**OpenAI-style client**:
-
-```python
-from inferna.integrations import OpenAIClient
-
-client = OpenAIClient(model_path="model.gguf")
-
-response = client.chat.completions.create(
-    messages=[{"role": "user", "content": "Hello!"}],
-    temperature=0.7,
-)
-print(response.choices[0].message.content)
-```
-
-**LangChain**:
-
-```python
-from inferna.integrations import InfernaLLM
-from langchain.chains import LLMChain
-
-llm = InfernaLLM(model_path="model.gguf", temperature=0.7)
-chain = LLMChain(llm=llm, prompt=prompt_template)
-result = chain.run(topic="AI")
-```
-
-### Agent framework
-
-Three agent architectures, with no extra dependencies.
-
-**ReActAgent** -- reasoning and acting with tool calls:
-
-```python
-from inferna import LLM
-from inferna.agents import ReActAgent
-from inferna.agents.tools import calculator  # safe arithmetic, no eval
-
-llm = LLM("model.gguf")
-agent = ReActAgent(llm=llm, tools=[calculator])
-result = agent.run("What is 25 * 4?")
-print(result.answer)
-```
-
-**ConstrainedAgent** -- a grammar enforces valid tool-call syntax:
-
-```python
-from inferna.agents import ConstrainedAgent
-
-agent = ConstrainedAgent(llm=llm, tools=[calculate])
-result = agent.run("Calculate 100 / 4")
-```
-
-**ContractAgent** -- pre- and post-conditions modeled on C++26 contracts:
-
-```python
-from inferna.agents import ContractAgent, tool, pre, post, ContractPolicy
-
-@tool
-@pre(lambda args: args['x'] != 0, "cannot divide by zero")
-@post(lambda r: r is not None, "result must not be None")
-def divide(a: float, x: float) -> float:
-    """Divide a by x."""
-    return a / x
-
-agent = ContractAgent(
-    llm=llm,
-    tools=[divide],
-    policy=ContractPolicy.ENFORCE,
-    task_preconditions=[lambda task: len(task) > 10],
-    answer_postconditions=[lambda ans: len(ans) > 0],
-)
-result = agent.run("What is 100 divided by 4?")
-```
-
-**Schema constraints via `Annotated[]`** -- `Ge`, `Le`, `MultipleOf`, `MinLen`, `MaxLen`, and `Pattern` attach JSON-Schema bounds to type hints. Dispatch enforces them before the tool runs:
-
-```python
-from typing import Annotated, Literal
-from inferna.agents import tool, Ge, Le, Pattern
-
-@tool
-def fetch(
-    table: Annotated[str, Pattern(r"^[a-z_]+$")],
-    limit: Annotated[int, Ge(1), Le(1000)],
-    mode: Literal["preview", "full"] = "preview",
-) -> list[dict]: ...
-```
-
-**Multi-agent composition** -- `agent_as_tool` wraps an agent as a tool. `TieredAgentTeam` pairs a supervisor with worker agents, which can use smaller models:
-
-```python
-from inferna.agents import agent_as_tool, AgentRole, TieredAgentTeam
-
-team = TieredAgentTeam(
-    supervisor=ReActAgent(llm=LLM("models/strong.gguf"), tools=[]),
-    workers=[
-        AgentRole("researcher", researcher, "Find facts."),
-        AgentRole("coder", coder, "Modify code."),
-    ],
-)
-result = team.run("Refactor X using technique Y.")
-```
-
-See [Agents Overview](docs/agents_overview.md), and [Contract Recipes](docs/agents/contracts.md) for nine patterns contrasting schema constraints with contracts.
-
 ### Speech recognition
 
 ```python
@@ -457,77 +296,12 @@ inferna sd info
 
 Supports SD 1.x/2.x, SDXL, SD3, FLUX, FLUX2, Z-Image, video (Wan, CogVideoX), LoRA, ControlNet, inpainting, and ESRGAN upscaling. See [Stable Diffusion docs](docs/stable_diffusion.md).
 
-### RAG
-
-**CLI**:
-
-```bash
-# Single query against a directory
-inferna rag -m models/llama.gguf -e models/bge-small.gguf \
-    -d docs/ -p "How do I configure X?" --stream
-
-# Interactive, showing sources
-inferna rag -m models/llama.gguf -e models/bge-small.gguf \
-    -f guide.md -f faq.md --sources
-
-# Persistent store: the first run indexes, later runs reuse the index
-inferna rag -m models/llama.gguf -e models/bge-small.gguf \
-    -d docs/ --db docs.sqlite -p "How do I configure X?"
-inferna rag -m models/llama.gguf -e models/bge-small.gguf \
-    --db docs.sqlite -p "Another question?"
-```
-
-**Python**:
-
-```python
-from inferna.rag import RAG
-
-rag = RAG(
-    embedding_model="models/bge-small-en-v1.5-q8_0.gguf",
-    generation_model="models/llama.gguf",
-)
-
-rag.add_texts([
-    "Python is a high-level programming language.",
-    "Machine learning is a subset of artificial intelligence.",
-    "Neural networks are inspired by biological neurons.",
-])
-
-response = rag.query("What is Python?")
-print(response.text)
-```
-
-**Loading documents**:
-
-```python
-from inferna.rag import RAG, load_directory
-
-rag = RAG(
-    embedding_model="models/bge-small-en-v1.5-q8_0.gguf",
-    generation_model="models/llama.gguf",
-)
-documents = load_directory("docs/", glob="**/*.md")
-rag.add_documents(documents)
-
-response = rag.query("How do I configure the system?")
-```
-
-**Hybrid search** -- weighted vector and full-text search:
-
-```python
-from inferna.rag import HybridStore, Embedder
-
-embedder = Embedder("models/bge-small-en-v1.5-q8_0.gguf")
-store = HybridStore("knowledge.db", embedder)
-store.add_texts(["Document content..."])
-
-results = store.search("query", k=5, vector_weight=0.7, fts_weight=0.3)
-```
+### Embeddings
 
 **Embedding cache** (LRU):
 
 ```python
-from inferna.rag import Embedder
+from inferna.embedder import Embedder
 
 embedder = Embedder("models/bge-small-en-v1.5-q8_0.gguf", cache_size=1000)
 
@@ -538,25 +312,7 @@ info = embedder.cache_info()
 print(f"Hits: {info.hits}, Misses: {info.misses}")
 ```
 
-**RAG as an agent tool**:
-
-```python
-from inferna import LLM
-from inferna.agents import ReActAgent
-from inferna.rag import RAG, create_rag_tool
-
-rag = RAG(
-    embedding_model="models/bge-small-en-v1.5-q8_0.gguf",
-    generation_model="models/llama.gguf",
-)
-rag.add_texts(["Your knowledge base..."])
-
-llm = LLM("models/llama.gguf")
-agent = ReActAgent(llm=llm, tools=[create_rag_tool(rag)])
-result = agent.run("Find information about X in the knowledge base")
-```
-
-RAG also supports chunking, several embedding pooling strategies, async operations, and reranking. See [RAG Overview](docs/rag_overview.md).
+See [Embedder](docs/embedder.md).
 
 ### Utilities
 
@@ -630,7 +386,7 @@ Split modes:
 
 ## Platforms
 
-`pyproject.toml` holds the `inferna` version. [scripts/manage.py](scripts/manage.py) pins the `llama.cpp`, `whisper.cpp`, `stable-diffusion.cpp`, and `sqlite-vector` versions. The build uses scikit-build-core and CMake.
+`pyproject.toml` holds the `inferna` version. [scripts/manage.py](scripts/manage.py) pins the `llama.cpp`, `whisper.cpp`, and `stable-diffusion.cpp` versions. The build uses scikit-build-core and CMake.
 
 ### Prebuilt wheels on PyPI
 
@@ -750,8 +506,6 @@ Full documentation: [shakfu.github.io/inferna](https://shakfu.github.io/inferna/
 
 - **[API Reference](docs/api_reference.md)**
 
-- **[RAG Overview](docs/rag_overview.md)**
-
 - **[Cookbook](docs/cookbook.md)** - recipes and patterns
 
 - **[Changelog](CHANGELOG.md)** - release history
@@ -764,6 +518,6 @@ Contributions are welcome. See the [User Guide](docs/user_guide.md) for developm
 
 ## License
 
-MIT. The wrapped projects, [llama.cpp](https://github.com/ggml-org/llama.cpp), [whisper.cpp](https://github.com/ggml-org/whisper.cpp), and [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp), are also MIT-licensed. [sqlite-vector](https://github.com/sqliteai/sqlite-vector) is Apache-2.0, and the embedded server's [cpp-httplib](https://github.com/yhirose/cpp-httplib) is MIT.
+MIT. The wrapped projects, [llama.cpp](https://github.com/ggml-org/llama.cpp), [whisper.cpp](https://github.com/ggml-org/whisper.cpp), and [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp), are also MIT-licensed.
 
 Wheels carry the license of every third-party component compiled into them, under `inferna-<version>.dist-info/licenses/`.

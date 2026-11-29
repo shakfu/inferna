@@ -24,7 +24,6 @@ lev's label path but are untested; clef and vllm-decision2 need
 from __future__ import annotations
 
 import json
-import logging
 import math
 import re
 import threading
@@ -749,30 +748,3 @@ class DecisionModel:
                     n_input += n_tokens
                 answers[q["id"]] = self._format(q, variants)
         return {"answers": answers, "usage": {"input_tokens": n_input, "output_tokens": 0}}
-
-
-def load_decision_model(
-    model: LlamaModel, n_ctx: int, logger: Optional[logging.Logger] = None
-) -> Optional[DecisionModel]:
-    """Return a :class:`DecisionModel` for ``model``, or ``None`` if it is not a supported decision model."""
-    dtype = get_decision_type(model)
-    if dtype is None:
-        return None
-    try:
-        return DecisionModel(model, n_ctx=n_ctx)
-    except (NotImplementedError, ValueError) as e:
-        (logger or logging.getLogger(__name__)).warning(f"/v1/systemone disabled: {e}")
-        return None
-
-
-def systemone_response(decision: Optional[DecisionModel], data: Any, model_name: str) -> Tuple[int, dict[str, Any]]:
-    """Status and body for a ``/v1/systemone`` request, with llama-server's status codes."""
-    if decision is None:
-        return 501, {"error": {"type": "not_supported_error", "message": "the model is not a supported decision model"}}
-    try:
-        result = decision.answer(data)
-    except ValueError as e:
-        return 400, {"error": {"type": "invalid_request_error", "message": str(e)}}
-    except NotImplementedError as e:
-        return 501, {"error": {"type": "not_supported_error", "message": str(e)}}
-    return 200, {"model": model_name, **result}

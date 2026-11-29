@@ -19,7 +19,7 @@ class. Background:
 CURRENT STATE: fixed upstream. The ggml in llama.cpp b12359 (ggml 1.0.0)
 selects the kernel on `KH*KW <= 1024`, the same quantity the dispatch uses.
 `scripts/repro_ggml_metal_im2col.sh` no longer reproduces at b12359 / whisper
-v1.9.5, so `_whisper_native` links llama's ggml on every platform again (the
+v1.9.5, so whisper links llama's ggml on every platform again (the
 single-ggml premise). This gate keeps the guard: if a later pin regresses,
 it goes red. It has no xfail; red is the "do not ship GPU whisper on this
 platform/pin" signal. History: docs/dev/ggml-metal-issue.md.
@@ -111,7 +111,7 @@ def test_gpu_backend_transcribes_correctly(whisper_model_path: str, jfk_samples:
     assert gpu_text, (
         "GPU backend produced an EMPTY transcript (whisper_full rc=0, 0 segments). "
         "This is the ggml-metal/im2col_ext miscomputation signature -- the active "
-        "ggml linked into _whisper_native is incompatible with whisper's encoder "
+        "ggml linked into inferna._native is incompatible with whisper's encoder "
         "on this GPU backend. Do not release with GPU enabled. See this file's "
         "module docstring."
     )

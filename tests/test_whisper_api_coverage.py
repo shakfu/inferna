@@ -10,11 +10,11 @@ from pathlib import Path
 
 import pytest
 
-from inferna.whisper import _whisper_native as N
+from inferna._native import whisper as N
 
 ROOT = Path(__file__).resolve().parent.parent
 HEADER = ROOT / "thirdparty" / "whisper.cpp" / "include" / "whisper.h"
-NATIVE_SOURCES = sorted((ROOT / "src" / "inferna" / "whisper").rglob("*.[ch]pp"))
+NATIVE_SOURCES = sorted((ROOT / "src" / "inferna" / "_native" / "whisper").rglob("*.[ch]pp"))
 
 pytestmark = pytest.mark.skipif(not HEADER.exists(), reason="whisper.cpp headers not built")
 
@@ -83,6 +83,7 @@ def _enums() -> dict:
 
 @pytest.fixture(scope="module")
 def native_source() -> str:
+    assert NATIVE_SOURCES, "no binding sources found"
     return "".join(_strip_c(p.read_text(errors="ignore")) for p in NATIVE_SOURCES)
 
 

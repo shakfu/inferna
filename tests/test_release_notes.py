@@ -12,13 +12,13 @@ assert _spec is not None and _spec.loader is not None
 release_notes = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(release_notes)
 
-PINS = {"llama_cpp": "b1", "whisper_cpp": "v1", "stable_diffusion_cpp": "m", "sqlite_vector": "1.0"}
+PINS = {"llama_cpp": "b1", "whisper_cpp": "v1", "stable_diffusion_cpp": "m"}
 
 
 def test_upstream_versions():
     versions = release_notes.upstream_versions(PINS)
     assert versions[0] == ("llama.cpp", "b1", "https://github.com/ggml-org/llama.cpp/releases/tag/b1")
-    assert [tag for _, tag, _ in versions] == ["b1", "v1", "m", "1.0"]
+    assert [tag for _, tag, _ in versions] == ["b1", "v1", "m"]
 
 
 def test_upstream_versions_missing_key():
@@ -30,8 +30,13 @@ def test_upstream_versions_missing_key():
 
 def test_versions_toml_covers_upstreams():
     pins = tomllib.loads((ROOT / "scripts" / "versions.toml").read_text())
-    assert set(pins) == {key for key, _, _ in release_notes.UPSTREAMS}
+    commits = pins.pop("commits")
+    keys = {key for key, _, _ in release_notes.UPSTREAMS}
+    assert set(pins) == keys
     assert all(isinstance(v, str) and v for v in pins.values())
+    # every tag is pinned to a full commit id
+    assert set(commits) == keys
+    assert all(len(c) == 40 and all(ch in "0123456789abcdef" for ch in c) for c in commits.values())
 
 
 def test_main_appends_upstreams(tmp_path):
@@ -47,5 +52,4 @@ def test_main_appends_upstreams(tmp_path):
         "- llama.cpp: [b1](https://github.com/ggml-org/llama.cpp/releases/tag/b1)\n"
         "- whisper.cpp: [v1](https://github.com/ggml-org/whisper.cpp/releases/tag/v1)\n"
         "- stable-diffusion.cpp: [m](https://github.com/leejet/stable-diffusion.cpp/releases/tag/m)\n"
-        "- sqlite-vector: [1.0](https://github.com/sqliteai/sqlite-vector/releases/tag/1.0)\n"
     )

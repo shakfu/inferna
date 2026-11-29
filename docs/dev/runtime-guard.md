@@ -95,7 +95,7 @@ The headers don't say this — but the issue tracker does, and ggerganov / slare
 
 Net: of the three upstreams, only whisper.cpp documents the rule. For llama.cpp and sd.cpp, "concurrent use of one context corrupts state" is true but not stated where users would find it. The runtime guard is doing real informational work, not just enforcing something the user could have looked up.
 
-inferna makes this slightly worse than vanilla Python because **it releases the GIL around native calls** to allow other Python threads to run during inference. This is a deliberate, documented win for throughput in async server contexts (`AsyncLLM`, `PythonServer`, `AsyncReActAgent` all rely on it). The downside: two Python threads holding references to the same `LLM` can now actually execute native code in parallel, instead of being serialized by the GIL by accident. So:
+inferna makes this slightly worse than vanilla Python because **it releases the GIL around native calls** to allow other Python threads to run during inference. This is a deliberate, documented win for throughput in async server contexts (`AsyncLLM` relies on it). The downside: two Python threads holding references to the same `LLM` can now actually execute native code in parallel, instead of being serialized by the GIL by accident. So:
 
 ```python
 llm = LLM("model.gguf")
@@ -139,7 +139,7 @@ llm = LLM("model.gguf")
 result = await asyncio.to_thread(llm, "hello")
 ```
 
-Here the LLM was created on the main asyncio thread but the actual call happens on a worker thread. There is **no concurrent access** — the main thread isn't using the LLM while the worker is. This is *sequential ownership transfer*, not sharing, and it's the pattern `AsyncReActAgent.run` relies on. The guard catches **contention**, not thread identity, so this pattern works.
+Here the LLM was created on the main asyncio thread but the actual call happens on a worker thread. There is **no concurrent access** -- the main thread isn't using the LLM while the worker is. This is *sequential ownership transfer*, not sharing. The guard catches **contention**, not thread identity, so this pattern works.
 
 Why call this out? Because the very first version of this guard used strict thread-id matching and broke `AsyncReActAgent` immediately. The contention-based design is what lets the rule "one context per thread" coexist with the legitimate `asyncio.to_thread` pattern. See "Alternative 1: Strict thread-id matching" in the design analysis section for the full story.
 
@@ -151,7 +151,7 @@ Each guarded class holds a `threading.Lock` set in `__init__` after the underlyi
 
 ```python
 # src/inferna/api.py             — LLM
-# src/inferna/rag/embedder.py    — Embedder
+# src/inferna/embedder.py        -- Embedder
 self._busy_lock = threading.Lock()
 ```
 
@@ -294,11 +294,24 @@ The test classes:
 | Class | File | Tests | Model fixture |
 |---|---|---|---|
 | `TestLLMConcurrencyGuard` | `tests/test_comprehensive.py` | 5 | `Llama-3.2-1B-Instruct-Q8_0.gguf` |
-| `TestEmbedderConcurrencyGuard` | `tests/test_rag_embedder.py` | 6 | `Llama-3.2-1B-Instruct-Q8_0.gguf` |
+| `TestEmbedderConcurrencyGuard` | `tests/test_embedder.py` | 6 | `Llama-3.2-1B-Instruct-Q8_0.gguf` |
 | `TestSDContextConcurrencyGuard` | `tests/test_sd.py` | 3 | `sd_xl_turbo_1.0.q8_0.gguf` |
 | `TestWhisperContextConcurrencyGuard` | `tests/test_whisper.py` | 3 | `ggml-base.en.bin` |
 
 Each class skips cleanly when its model is missing, so the suite stays runnable on machines without all three.
+
+## Native guards and free-threading
+
+The Python-level locks above guard `LLM`, `Embedder`, `WhisperContext` and `SDContext`. The low-level llama bindings carry their own guard in C++, so a race on them raises instead of crashing on a free-threaded build too.
+
+- **Per-object flag.** `LlamaContext`, `LlamaSampler`, `LlamaBatch`, `LlamaBatchExt`, the `Mtmd*` wrappers and sd's `Upscaler` hold an `inferna::Busy` (`src/inferna/_native/common/busy_lock.hpp`). Each native method takes it for the call with `inferna::Use` or `inferna::BusyScope`. A second caller gets `RuntimeError: ... is in use by another call`. That includes a Python callback re-entering the same object, such as a custom sampler's `apply()`.
+- **Why not `nb::lock_self()`.** A free-threaded critical section is suspended while the thread state is detached ([CPython docs](https://docs.python.org/3/c-api/init.html#c.Py_BEGIN_CRITICAL_SECTION)). It therefore does not protect a call that runs under `gil_scoped_release`, which is every long call.
+- **Objects that share native state share a flag.** A `chain_get()` view uses its root chain's flag. An mtmd child (`MtmdBatch`, `MtmdVideo`, `MtmdAudioGenerator`) holds its own flag and its `MtmdContext`'s flag, and the audio generator also holds its `LlamaContext`'s. `decode`/`encode`/`process` hold the batch's flag as well as the context's.
+- **Not guarded.** `cancel` stays settable during a call, which is its purpose. `LlamaModel` and `LlamaVocab` have no flag: after load they are read-only, and llama.h marks tokenization thread-safe. LoRA adapter loading, which mutates the model, takes the model's `nb::ft_mutex`.
+- **Global state.** The llama and sd log, progress and preview callbacks live in `inferna::CallbackSlot`, which locks reads and swaps. ggml backend loading, `llama_backend_init`/`_free` and `llama_numa_init` take `inferna::registry_mutex()`. Both use `nb::ft_mutex`: a no-op on a GIL build, and on a free-threaded build it detaches while waiting, so it cannot deadlock against a thread that needs the interpreter.
+- **Tests.** `tests/test_concurrency.py` runs on both builds. `tests/ft/` checks that the GIL stays disabled after import, that parallel contexts on one model match serial output, and that threads sharing one context never crash. `make test-ft` runs the full suite on 3.14t.
+
+When you add a native method to a guarded wrapper, start its body with `inferna::Use use(s);`, or `BusyScope` if it must work on a closed object, as `close()` does.
 
 ## Extending the guard
 
@@ -374,7 +387,7 @@ Use `acquire(blocking=True)` so concurrent callers wait their turn instead of ra
 
 - **Unbounded latency in async contexts.** A blocking acquire inside an `asyncio.to_thread` call can deadlock the event loop or stall it for arbitrary periods if the lock-holder is slow.
 
-- **Loses the "fail loud" signal.** inferna generally takes the position that bad inputs and unsafe usage should raise immediately, not degrade silently. Other parts of the codebase do the same: `validate_gguf_file`, `VectorStoreError` on metadata mismatch, the typed exceptions on model loaders.
+- **Loses the "fail loud" signal.** inferna generally takes the position that bad inputs and unsafe usage should raise immediately, not degrade silently. Other parts of the codebase do the same: `validate_gguf_file` and the typed exceptions on model loaders.
 
 **When to revisit this:** If inferna's positioning ever shifts toward "high-level convenience library where users don't think about threading," serialize would become the right call. The conversion is a one-line change (`blocking=False` → `blocking=True`) — the lock infrastructure stays the same, so this decision isn't permanently locked in.
 
@@ -408,7 +421,7 @@ Just say "don't share `LLM` across threads" in the docs and rely on users readin
 
 - **Silent UB when the rule is violated.** The failure mode is corrupt KV cache → garbage tokens → user blames the model and files a confused bug report. Extremely hard to debug.
 
-- **Contradicts inferna's "fail loud" philosophy.** We have typed exceptions on model loaders, validation errors on `VectorStore` metadata, friendly errors on missing files, etc. Letting this one class of bug fall through silently would be inconsistent.
+- **Contradicts inferna's "fail loud" philosophy.** We have typed exceptions on model loaders, friendly errors on missing files, etc. Letting this one class of bug fall through silently would be inconsistent.
 
 - **The runtime check is cheap.** One atomic int compare per call, which is negligible compared to a token generation step.
 

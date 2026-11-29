@@ -1,12 +1,12 @@
 # Inferna Improvements Summary
 
-Comprehensive summary of improvements made to inferna focusing on high-level APIs, integrations, performance, and documentation.
+Comprehensive summary of improvements made to inferna focusing on high-level APIs, performance, and documentation.
 
 **Date**: November 21, 2025 **Version**: 0.1.9 (proposed)
 
 ## Overview
 
-Following the completion of all high-priority llama.cpp API wrappers (GGUF, JSON Schema, Download, N-gram Cache, Speculative Decoding), this update focuses on making inferna easier to use and integrate with popular frameworks.
+Following the completion of all high-priority llama.cpp API wrappers (GGUF, JSON Schema, Download, N-gram Cache, Speculative Decoding), this update focuses on making inferna easier to use.
 
 ## What Was Added
 
@@ -43,62 +43,7 @@ response = complete(
 )
 ```
 
-### 2. Framework Integrations (`src/inferna/integrations/`)
-
-#### OpenAI-Compatible API (`openai_compat.py`)
-
-**Problem**: Existing code using OpenAI's API couldn't easily switch to inferna.
-
-**Solution**: Created OpenAI-API-compatible interface.
-
-**Key Features**:
-
-- `OpenAICompatibleClient` - Drop-in replacement for OpenAI client
-
-- Chat completions with streaming
-
-- Compatible message format
-
-- Usage statistics (token counts)
-
-**Example**:
-
-```python
-from inferna.integrations.openai_compat import OpenAICompatibleClient
-
-client = OpenAICompatibleClient("models/llama.gguf")
-response = client.chat.completions.create(
-    messages=[{"role": "user", "content": "Hello!"}]
-)
-```
-
-#### LangChain Integration (`langchain.py`)
-
-**Problem**: Couldn't use inferna with LangChain ecosystem.
-
-**Solution**: Created LangChain-compatible LLM wrapper.
-
-**Key Features**:
-
-- `InfernaLLM` - LangChain LLM interface
-
-- Works with chains, agents, tools
-
-- Streaming support with callbacks
-
-- Proper error handling when LangChain not installed
-
-**Example**:
-
-```python
-from inferna.integrations import InfernaLLM
-from langchain.chains import LLMChain
-
-llm = InfernaLLM(model_path="models/llama.gguf")
-chain = LLMChain(llm=llm, prompt=prompt_template)
-```
-
-### 4. Enhanced Module Exports
+### 2. Enhanced Module Exports
 
 **Problem**: Users had to import from deep module paths.
 
@@ -134,8 +79,6 @@ Comprehensive 450+ line guide covering:
 
 - Streaming generation
 
-- Framework integrations
-
 - Advanced features (speculative decoding, memory estimation)
 
 - Performance optimization
@@ -155,8 +98,6 @@ Practical recipes for common tasks:
 - **Structured Output**: JSON generation, list generation
 
 - **Performance Patterns**: Batch processing with progress, parallel generation
-
-- **Integration Patterns**: FastAPI server, Flask streaming, Gradio interface
 
 - **Error Handling**: Retries, timeouts, validation
 
@@ -179,16 +120,6 @@ Complete overview of all improvements with examples and migration guidance.
    - Statistics collection
 
    - Edge cases
-
-2. **`tests/test_integrations.py`** - 10+ tests for framework integrations
-
-   - OpenAI-compatible client
-
-   - Streaming responses
-
-   - Multi-message conversations
-
-   - Error handling
 
 ### Test Results
 
@@ -316,15 +247,11 @@ All new APIs follow these principles:
 
   - `api.py`: ~350 lines
 
-  - `integrations/`: ~400 lines
-
   - Updates to `__init__.py`: ~30 lines
 
 - **Tests**: ~350 lines
 
   - `test_generate.py`: ~250 lines
-
-  - `test_integrations.py`: ~100 lines
 
 - **Documentation**: ~800 lines
 
@@ -342,21 +269,15 @@ Potential future improvements:
 
 1. **Async Support**: `async def generate_async()` for concurrent operations
 
-2. **Response Caching**: Cache responses for identical prompts
+2. **Prompt Templates**: Built-in template system
 
-3. **Prompt Templates**: Built-in template system
-
-4. **Progress Callbacks**: Better progress reporting for long generations
+3. **Progress Callbacks**: Better progress reporting for long generations
 
 ### Medium Term
 
-1. **RAG Support**: Built-in retrieval-augmented generation utilities
+1. **Model Zoo**: Pre-configured settings for popular models
 
-2. **Model Zoo**: Pre-configured settings for popular models
-
-3. **Benchmarking Tools**: Built-in performance profiling
-
-4. **Web UI**: Simple web interface for testing
+2. **Benchmarking Tools**: Built-in performance profiling
 
 ### Long Term
 
@@ -372,15 +293,13 @@ These improvements transform inferna from a thin C++ wrapper into a comprehensiv
 
 ### Key Achievements
 
-[x] High-level generation API (simple, streaming, configurable) [x] Batch processing utilities (fixed and fully functional with 13 comprehensive tests) [x] Framework integrations (OpenAI, LangChain) [x] Comprehensive documentation (guide, cookbook, examples) [x] Full test coverage (276 tests passing) [x] Zero breaking changes (backward compatible)
+[x] High-level generation API (simple, streaming, configurable) [x] Batch processing utilities (fixed and fully functional with 13 comprehensive tests) [x] Comprehensive documentation (guide, cookbook, examples) [x] Full test coverage (276 tests passing) [x] Zero breaking changes (backward compatible)
 
 ### Impact
 
 - **Ease of Use**: From 50+ lines to 1 line for basic generation
 
 - **Performance**: Up to 10x speedup with batch processing
-
-- **Integration**: Drop-in compatibility with popular frameworks
 
 - **Documentation**: From sparse to comprehensive
 
@@ -394,15 +313,7 @@ The library is now ready for both quick prototyping and production deployment!
 
 - `src/inferna/generate.py`
 
-- `src/inferna/integrations/__init__.py`
-
-- `src/inferna/integrations/langchain.py`
-
-- `src/inferna/integrations/openai_compat.py`
-
 - `tests/test_generate.py` (tests for LLM, complete, chat)
-
-- `tests/test_integrations.py`
 
 - `docs/USER_GUIDE.md`
 

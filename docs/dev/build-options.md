@@ -55,13 +55,12 @@ These are deliberately excluded as they serve niche hardware. If demand arises, 
 | `BUILD_SHARED_LIBS` | `False` (static) | Depends on `link_mode` input | ON | Local default is static linking. CI supports both via workflow `link_mode` parameter. |
 | `CMAKE_POSITION_INDEPENDENT_CODE` | `True` | `True` (inherited) | Not set | Required for static libs that get linked into shared Python extensions. |
 | `LLAMA_CURL` | `False` | `False` (inherited) | Not documented | Disabled; inferna doesn't need libcurl for model downloads. |
-| `LLAMA_OPENSSL` | `True` | `True` (inherited) | Not documented | Enabled for HTTPS support in cpp-httplib (embedded server). |
-| `LLAMA_BUILD_SERVER` | `False` | `False` (inherited) | ON | inferna has its own Python server; upstream C++ server not needed. |
+| `LLAMA_OPENSSL` | `False` | `False` (inherited) | Not documented | Disabled; the extension does not link cpp-httplib. |
+| `LLAMA_BUILD_SERVER` | `False` | `False` (inherited) | ON | The extension does not need the upstream C++ server. |
 | `LLAMA_BUILD_TESTS` | `False` | `False` (inherited) | ON | No need to build llama.cpp's test suite. |
 | `LLAMA_BUILD_EXAMPLES` | `False` | `False` (inherited) | ON | No need for example binaries. |
 | `GGML_OPENMP` | ON (disable with `--no-openmp` or `GGML_OPENMP=0`) | Not set (ON) | ON | Forwarded to all three builders. `CMakeLists.txt` does `find_package(OpenMP)` on Linux. |
 | `GGML_BACKEND_DL` | Not set (OFF) | Not set (OFF) | OFF | Dynamic backend loading at runtime. Not used. |
-| `SD_USE_VENDORED_GGML` | `0` (dynamic targets) | `0` (dynamic) / `1` (static) | OFF | When `0` (the default), SD shares llama.cpp's ggml dylibs instead of statically embedding them. Requires propagating stable-diffusion.cpp's `GGML_MAX_NAME` to the llama.cpp and whisper.cpp builds (`StableDiffusionCppBuilder.GGML_MAX_NAME` in `scripts/manage.py`). |
 
 ### CUDA-Specific Options
 
@@ -108,11 +107,7 @@ These are set in `manage.py:LlamaCppBuilder.build()` and do not appear in upstre
 
 The `--dynamic` flag changes Phase 1 behavior:
 
-1. **If `SD_USE_VENDORED_GGML=0`**, always build from source with `BUILD_SHARED_LIBS=ON`. Upstream pre-built releases are skipped because they're compiled with the default `GGML_MAX_NAME=64`, which is ABI-incompatible with the value stable-diffusion.cpp sets. Building from source lets `manage.py` inject the correct define via `CMAKE_C_FLAGS`; `StableDiffusionCppBuilder._verify_ggml_max_name()` fails the build if the pin and upstream disagree.
-
-2. **Otherwise, if a pre-built release asset exists** for the platform/backend combo, it downloads that archive (DLLs/`.so`/`.dylib` files) from llama.cpp GitHub releases.
-
-3. **If no asset exists**, it falls back to building from source with `BUILD_SHARED_LIBS=ON`.
+llama.cpp always builds from source with `BUILD_SHARED_LIBS=ON`. Upstream pre-built releases are skipped: they use the default `GGML_MAX_NAME=64`, which is ABI-incompatible with the value stable-diffusion.cpp sets. SD shares llama.cpp's ggml, so `manage.py` injects SD's value via `CMAKE_<LANG>_FLAGS_INIT`. `StableDiffusionCppBuilder._verify_ggml_max_name()` fails the build if the pin and upstream disagree.
 
 ### Pre-built Release Asset Names
 

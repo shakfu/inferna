@@ -83,19 +83,9 @@ unzip -l inferna_vulkan-*-win_*.whl  | grep -i ggml-vulkan   # must show ggml-vu
 
 Note: smoke tests that only check `import inferna` pass even when the GPU backend plugin is missing. To catch this class of bug, assert the expected backend is actually registered (e.g. via `ggml_backend_reg_names` or `llama_supports_gpu_offload`).
 
-## `SD_USE_VENDORED_GGML` — sharing ggml with stable-diffusion.cpp
+## stable-diffusion.cpp shares llama.cpp's ggml
 
-Under `link_mode=dynamic`, stable-diffusion.cpp should link against llama.cpp's shared ggml instead of vendoring its own. `manage.py` exposes this via the `SD_USE_VENDORED_GGML` env var (or the `--sd-shared-ggml` / `--sd-vendored-ggml` flags). Sharing is the default; the GPU workflows still set it explicitly in `CIBW_ENVIRONMENT_*` for every job:
-
-```yaml
-SD_USE_VENDORED_GGML=${{ inputs.link_mode == 'dynamic' && '0' || '1' }}
-```
-
-With `1`, SD statically embeds its own ggml with GPU kernels baked in. Observed impact on a Windows CUDA wheel built this way: `stable_diffusion.pyd` was 216 MB (vendored ggml + CUDA kernels) vs. ~23 MB on Linux, where SD shares the single `libggml-cuda-*.so` with llama/whisper.
-
-This also causes `build_config.json` to omit `llama_cpp_ggml_version`: with vendored ggml, `write_build_config` records only per-project vendored versions, not a single shared llama.cpp ggml version — a useful signal for auditing whether ggml is actually being shared.
-
-Reference workflows with the pattern already applied: the `_gpu-build-*.yml` reusables called by `build-gpu-wheels-abi3.yml`.
+llama.cpp, whisper.cpp and stable-diffusion.cpp link into one extension, `inferna._native`, against one ggml from llama.cpp. SD cannot link its own ggml fork: two static ggml copies in one extension collide. `CMakeLists.txt` rejects `SD_USE_VENDORED_GGML`, so the workflows do not set it. See [Stable Diffusion ggml selection](../build_backends.md#stable-diffusion-ggml-selection).
 
 ## Installing from sdist (non-cibuildwheel) on macOS / Linux
 

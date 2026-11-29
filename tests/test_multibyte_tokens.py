@@ -112,15 +112,19 @@ def test_character_cut_off_by_max_tokens_flushes_as_replacement(llm):
 
 
 def test_grammar_constrained_output_reassembles_a_split_character(model_path):
-    from inferna.agents.constrained import GrammarConstrainedLLM
+    from inferna import LLM
+    from inferna._internal.structured import CompiledResponseFormat
 
     chunks = []
-    with GrammarConstrainedLLM(model_path) as llm:
-        out = llm.generate_with_grammar(
-            "Say it.",
-            f'root ::= "{EMOJI} ok"',
-            config=GenerationConfig(max_tokens=16, temperature=0.0),
-            on_token=chunks.append,
+    fmt = CompiledResponseFormat(grammar=f'root ::= "{EMOJI} ok"', grammar_root="root", validator=str)
+    with LLM(model_path) as llm:
+        out = "".join(
+            llm._generate_stream(
+                "Say it.",
+                GenerationConfig(max_tokens=16, temperature=0.0),
+                chunks.append,
+                _compiled_format=fmt,
+            )
         )
     del llm
     gc.collect()

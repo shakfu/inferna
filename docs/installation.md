@@ -116,12 +116,9 @@ See [Building with Different Backends](build_backends.md) for detailed GPU setup
 
 ```bash
 WITH_STABLEDIFFUSION=1 make build
-
-# Link SD's own vendored ggml instead of sharing llama.cpp's
-SD_USE_VENDORED_GGML=1 make build
 ```
 
-`SD_USE_VENDORED_GGML` is the only ggml switch for SD. See [Stable Diffusion ggml selection](build_backends.md#stable-diffusion-ggml-selection).
+SD shares llama.cpp's ggml. See [Stable Diffusion ggml selection](build_backends.md#stable-diffusion-ggml-selection).
 
 **Whisper support** (included by default):
 
@@ -131,13 +128,13 @@ make build  # Whisper is built automatically
 
 ## Build System
 
-Inferna uses **scikit-build-core** with CMake for building the nanobind extensions. The build process:
+Inferna uses **scikit-build-core** with CMake for building the nanobind extension. The build process:
 
 1. **Dependencies**: `make` downloads and builds llama.cpp, whisper.cpp (and optionally stable-diffusion.cpp)
 
-2. **nanobind compilation**: CMake compiles the hand-written `_*_native.cpp` files (one extension per upstream)
+2. **nanobind compilation**: CMake compiles the bindings in `src/inferna/_native/` into one extension, `inferna._native`
 
-3. **Extension linking**: C++ extensions are linked against the static libraries
+3. **Extension linking**: the extension links the static libraries and one copy of ggml
 
 4. **Installation**: Extensions are installed in editable mode
 

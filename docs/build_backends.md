@@ -117,22 +117,18 @@ These flags apply uniformly to all components (llama.cpp, whisper.cpp, stable-di
 | `GGML_SYCL` | `0` | Intel SYCL (oneAPI) |
 | `GGML_HIP` | `0` | AMD ROCm/HIP |
 | `GGML_OPENCL` | `0` | OpenCL (Adreno, mobile GPUs) |
-| `SD_USE_VENDORED_GGML` | `0` | Which ggml stable-diffusion.cpp uses; see [Stable Diffusion ggml selection](#stable-diffusion-ggml-selection) |
 
 ### Stable Diffusion ggml selection
 
-`SD_USE_VENDORED_GGML` is the only switch that selects stable-diffusion.cpp's ggml. `manage.py build --sd-vendored-ggml` sets it to `1`.
+stable-diffusion.cpp always compiles against llama.cpp's ggml (`build/llama.cpp/ggml`). llama.cpp, whisper.cpp and stable-diffusion.cpp link into one extension, `inferna._native`. Two static ggml copies in one extension collide, so SD cannot link its own ggml fork. CMake rejects `SD_USE_VENDORED_GGML` with an error.
 
-| `SD_USE_VENDORED_GGML` | ggml tree SD compiles | `SD_USE_UPSTREAM_GGML` | Use |
-|------------------------|-----------------------|------------------------|-----|
-| `0` (default) | llama.cpp's (`build/llama.cpp/ggml`) | `ON` | Normal builds and release wheels. llama.cpp and SD use one ggml. |
-| `1` | SD's fork (`build/stable-diffusion.cpp/ggml`) | `OFF` | Fallback when llama.cpp's ggml does not work with SD. Static GPU CI builds also use it. |
+`scripts/manage.py` passes `SD_USE_UPSTREAM_GGML=ON` and `SD_GGML_SOURCE_DIR` on every build. Do not set them yourself.
 
-Do not set `SD_USE_UPSTREAM_GGML` or `SD_GGML_SOURCE_DIR` yourself. `scripts/manage.py` derives both from `SD_USE_VENDORED_GGML` and passes both on every build. Both are CMake cache variables, so passing them explicitly keeps an earlier build's cached values from overriding the switch. The SD build dir is dropped when the switch changes.
+This needs stable-diffusion.cpp `master-883` or later. Features that need SD's ggml fork are unavailable:
 
-Mode `0` needs stable-diffusion.cpp `master-883` or later. It loses the features that need SD's ggml fork: INT8 ConvRot model files are rejected, FP8 safetensors load as F16, and SageAttention is unavailable. Mode `1` restores them.
-
-`scripts/make_xcframework.py` supports only mode `0`, because the xcframeworks ship one `Ggml.framework`.
+- INT8 ConvRot model files are rejected.
+- Native FP8 safetensors load as F16.
+- SageAttention is unavailable.
 
 ## Backend Requirements
 

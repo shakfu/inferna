@@ -8,10 +8,6 @@ project(inferna LANGUAGES C CXX)
 option(WITH_WHISPER "Build whisper.cpp wrapper" ON)
 option(WITH_STABLEDIFFUSION "Build stable-diffusion.cpp wrapper" ON)
 option(WITH_DYLIB "Use dynamic libraries instead of static" OFF)
-# SD_USE_VENDORED_GGML is the only switch for stable-diffusion.cpp's ggml.
-# scripts/manage.py derives SD's SD_USE_UPSTREAM_GGML and SD_GGML_SOURCE_DIR
-# from it; see docs/build_backends.md.
-option(SD_USE_VENDORED_GGML "Link stable-diffusion against its own vendored ggml" OFF)
 option(INFERNA_ABI3 "Build extensions against the CPython stable ABI (abi3, >= 3.12)" OFF)
 
 # When WITH_DYLIB=ON, point this to a directory containing pre-built dylibs
@@ -99,12 +95,10 @@ if(DEFINED ENV{WITH_DYLIB})
     endif()
 endif()
 
-if(DEFINED ENV{SD_USE_VENDORED_GGML})
-    if("$ENV{SD_USE_VENDORED_GGML}" STREQUAL "0")
-        set(SD_USE_VENDORED_GGML OFF CACHE BOOL "Link stable-diffusion against its own vendored ggml" FORCE)
-    else()
-        set(SD_USE_VENDORED_GGML ON CACHE BOOL "Link stable-diffusion against its own vendored ggml" FORCE)
-    endif()
+# llama, whisper and sd link into one extension with one ggml, so sd cannot
+# link its own vendored ggml.
+if(SD_USE_VENDORED_GGML OR (DEFINED ENV{SD_USE_VENDORED_GGML} AND NOT "$ENV{SD_USE_VENDORED_GGML}" STREQUAL "0"))
+    message(FATAL_ERROR "SD_USE_VENDORED_GGML is not supported: inferna._native links one ggml for llama, whisper and sd.")
 endif()
 
 # stable-diffusion.cpp raises GGML_MAX_NAME for its long tensor names. When SD
@@ -116,11 +110,8 @@ endif()
 # Keep this in step with StableDiffusionCppBuilder.GGML_MAX_NAME in
 # scripts/manage.py, which propagates the same value to the llama.cpp and
 # whisper.cpp builds and verifies it against upstream's CMakeLists.txt on every
-# build. Must run *after* the SD_USE_VENDORED_GGML env-var check above, or this
-# define is skipped when the env var is the only source of OFF.
-if(NOT SD_USE_VENDORED_GGML)
-    add_definitions(-DGGML_MAX_NAME=160)
-endif()
+# build.
+add_definitions(-DGGML_MAX_NAME=160)
 
 if(DEFINED ENV{LLAMACPP_DYLIB_DIR})
     set(LLAMACPP_DYLIB_DIR "$ENV{LLAMACPP_DYLIB_DIR}" CACHE PATH "Path to pre-built llama.cpp shared libraries" FORCE)
@@ -217,14 +208,7 @@ endfunction()
 # Common settings
 # -----------------------------------------------------------------------------
 
-set(COMMON_INCLUDE_DIRS
-    "${CMAKE_SOURCE_DIR}/src/inferna"
-    "${CMAKE_SOURCE_DIR}/src/inferna/llama"
-    "${CMAKE_SOURCE_DIR}/src/inferna/llama/helpers"
-    "${CMAKE_SOURCE_DIR}/src/inferna/llama/server"
-    "${LLAMACPP_INCLUDE}"
-    "${CMAKE_SOURCE_DIR}/include"
-)
+set(NATIVE_DIR "${CMAKE_SOURCE_DIR}/src/inferna/_native")
 
 set(COMMON_LINK_DIRS
     "${LLAMACPP_LIB}"
@@ -476,10 +460,8 @@ else()
         list(APPEND STATIC_LIBS "${LIB_GGML_OPENCL}")
     endif()
 
-    # ggml-only subset of STATIC_LIBS (no llama / mtmd). Shared by the static
-    # link branches that must pull ggml + its backend-registration static
-    # initializers without llama core: _llama_native on Linux (whole-archive)
-    # and _whisper_native (which references zero llama symbols).
+    # ggml-only subset of STATIC_LIBS (no llama / mtmd): the archives the
+    # Linux static link whole-archives for their backend registrations.
     set(_GGML_LIBS ${LIB_GGML} ${LIB_GGML_BASE} ${LIB_GGML_CPU})
     if(GGML_METAL)
         list(APPEND _GGML_LIBS ${LIB_GGML_BLAS} ${LIB_GGML_METAL})
@@ -501,13 +483,11 @@ else()
     endif()
 endif()
 
-# Whisper links llama's ggml on every platform: the single ggml this project
-# ships for all three wrappers. whisper.cpp is compiled against that ggml's
-# source tree too (WhisperCppBuilder._ggml_options in scripts/manage.py), so
-# headers and libs agree. Whisper's own host libs (libwhisper, libcommon) come
-# from thirdparty/whisper.cpp/lib.
+# whisper.cpp and stable-diffusion.cpp link llama.cpp's ggml, the one ggml
+# in the extension. Both are compiled against that ggml's source tree
+# (WhisperCppBuilder._ggml_options and StableDiffusionCppBuilder in
+# scripts/manage.py), so headers and libs agree.
 if(WITH_WHISPER)
-    static_lib(LIB_WHISPER_COMMON "${WHISPERCPP_LIB}" "common")
     static_lib(LIB_WHISPER "${WHISPERCPP_LIB}" "whisper")
 endif()
 
@@ -539,13 +519,10 @@ if(GGML_METAL)
     )
 endif()
 
-# OpenSSL linking removed: EmbeddedServer doesn't expose SSL config,
-# and absolute homebrew paths break wheel portability.
-
 # In WITH_DYLIB mode each backend's runtime is already linked into the
 # pre-built ggml-* dylib that ships in the wheel; the extension itself
 # does not reference Vulkan / CUDA / HIP / SYCL / OpenCL symbols
-# (exception: _sd_native links CUDA::cuda_driver itself). Skip
+# (exception: sd links CUDA::cuda_driver itself). Skip
 # `find_package(REQUIRED)` so dev machines don't need the full SDK
 # installed just to build the wrapper.
 if(GGML_CUDA AND NOT WITH_DYLIB)
@@ -608,424 +585,119 @@ else()
     set(CXX_COMPILE_OPTIONS -std=c++17 -fvisibility=hidden -fvisibility-inlines-hidden)
 endif()
 
+# Linux hardening: the extension parses model, image and audio files.
+# macOS and MSVC enable comparable defaults themselves.
+set(HARDENING_LINK_OPTIONS "")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    list(APPEND CXX_COMPILE_OPTIONS -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2)
+    set(HARDENING_LINK_OPTIONS -Wl,-z,relro,-z,now)
+endif()
+
 # -----------------------------------------------------------------------------
-# Build extensions
+# Build the extension
 # -----------------------------------------------------------------------------
 
-# nanobind _llama_native extension (replaces the prior Cython llama_cpp
-# extension; helpers/tts.cpp is linked in as one of its companion sources).
+# One extension, inferna._native, with llama, whisper and sd submodules. It
+# links one copy of ggml, so all three share one backend registry.
 if(INFERNA_ABI3)
     set(_NB_SABI_ARGS STABLE_ABI)
 else()
     set(_NB_SABI_ARGS "")
 endif()
 
-nanobind_add_module(_llama_native NB_STATIC ${_NB_SABI_ARGS}
-    "${CMAKE_SOURCE_DIR}/src/inferna/llama/_llama_native.cpp"
-    "${CMAKE_SOURCE_DIR}/src/inferna/llama/_llama_native_tts.cpp"
-    "${CMAKE_SOURCE_DIR}/src/inferna/llama/_llama_native_mtmd.cpp"
-    "${CMAKE_SOURCE_DIR}/src/inferna/llama/_llama_native_enums.cpp"
-    "${CMAKE_SOURCE_DIR}/src/inferna/llama/helpers/tts.cpp"
+set(_NATIVE_SOURCES
+    "${NATIVE_DIR}/module.cpp"
+    "${NATIVE_DIR}/llama/llama.cpp"
+    "${NATIVE_DIR}/llama/tts.cpp"
+    "${NATIVE_DIR}/llama/mtmd.cpp"
+    "${NATIVE_DIR}/llama/enums.cpp"
+    "${NATIVE_DIR}/llama/helpers/tts.cpp"
 )
-target_include_directories(_llama_native PRIVATE
-    ${COMMON_INCLUDE_DIRS}
-)
-target_link_directories(_llama_native PRIVATE ${COMMON_LINK_DIRS})
-target_compile_options(_llama_native PRIVATE ${CXX_COMPILE_OPTIONS})
-set_target_properties(_llama_native PROPERTIES
-    CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON
-)
-# BUILD_RPATH and INSTALL_RPATH both point at the absolute build-tree lib
-# dirs. This lets delocate (macOS) / auditwheel (Linux) resolve
-# `@rpath/libllama.0.dylib` during wheel repair via the extension's
-# LC_RPATH; the repair tool then copies the libs into inferna/.dylibs/
-# (macOS) or inferna.libs/ (Linux), rewrites LC_LOAD_DYLIB to
-# `@loader_path/...` / `$ORIGIN/...`, and sanitises the absolute paths
-# out of the final wheel. Editable installs also work because the
-# build-tree paths are valid on the dev host.
-#
-# In WITH_DYLIB builds the llama.cpp shared libs live in
-# `${LLAMACPP_DIR}/dynamic`, so prepend that dir; the static-lib dir
-# stays as a secondary fallback. Mirrors the
-# cyllama `add_cython_extension` idiom.
-set(_LLAMA_NATIVE_RPATH "${LLAMACPP_LIB};${WHISPERCPP_LIB};${SDCPP_LIB}")
-if(WITH_DYLIB AND LLAMACPP_DYLIB_DIR)
-    set(_LLAMA_NATIVE_RPATH "${LLAMACPP_DYLIB_DIR};${_LLAMA_NATIVE_RPATH}")
+if(WITH_WHISPER)
+    list(APPEND _NATIVE_SOURCES "${NATIVE_DIR}/whisper/whisper.cpp")
 endif()
-set_target_properties(_llama_native PROPERTIES
-    BUILD_RPATH "${_LLAMA_NATIVE_RPATH}"
-    INSTALL_RPATH "${_LLAMA_NATIVE_RPATH}"
-)
+if(WITH_STABLEDIFFUSION)
+    list(APPEND _NATIVE_SOURCES "${NATIVE_DIR}/sd/sd.cpp")
+endif()
+
+# FREE_THREADED declares Py_MOD_GIL_NOT_USED on a free-threaded interpreter
+# and is ignored on a GIL build.
+nanobind_add_module(_native NB_STATIC FREE_THREADED ${_NB_SABI_ARGS} ${_NATIVE_SOURCES})
+target_include_directories(_native PRIVATE "${NATIVE_DIR}" "${LLAMACPP_INCLUDE}")
+# whisper.cpp and stable-diffusion.cpp ship their own ggml headers, which
+# conflict with llama.cpp's (#pragma once is path-based). Each sees only its own.
+if(WITH_WHISPER)
+    set_source_files_properties("${NATIVE_DIR}/whisper/whisper.cpp"
+        PROPERTIES INCLUDE_DIRECTORIES "${WHISPERCPP_INCLUDE}")
+    target_compile_definitions(_native PRIVATE INFERNA_WITH_WHISPER)
+endif()
+if(WITH_STABLEDIFFUSION)
+    set_source_files_properties("${NATIVE_DIR}/sd/sd.cpp"
+        PROPERTIES INCLUDE_DIRECTORIES "${SDCPP_INCLUDE}")
+    target_compile_definitions(_native PRIVATE INFERNA_WITH_SD)
+endif()
+target_link_directories(_native PRIVATE ${COMMON_LINK_DIRS})
+target_compile_options(_native PRIVATE ${CXX_COMPILE_OPTIONS})
+set_target_properties(_native PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+
+# Whisper and sd host libraries: static in every mode.
+set(_NATIVE_HOST_LIBS "")
+if(WITH_WHISPER)
+    list(APPEND _NATIVE_HOST_LIBS "${LIB_WHISPER}")
+endif()
+if(WITH_STABLEDIFFUSION)
+    list(APPEND _NATIVE_HOST_LIBS "${LIB_SD}")
+endif()
+
 if(WITH_DYLIB)
-    # Wrap DYLIBS with --no-as-needed/--as-needed on Linux so the backend
-    # libs (ggml-cuda, ggml-vulkan, ...) are retained as NEEDED entries
-    # even though no symbols from them are directly referenced (ggml uses
-    # dlopen to load backends at runtime). manylinux2014's old toolchain
-    # defaults to --no-as-needed so CI wheels work without this; Ubuntu's
-    # default --as-needed silently strips the entries, leaving auditwheel
-    # nothing to chase and producing wheels missing the backend libs.
+    # BUILD_RPATH and INSTALL_RPATH point at the build-tree lib dirs, so
+    # delocate (macOS) and auditwheel (Linux) can resolve @rpath/libllama.*
+    # during wheel repair. They copy the libs into the wheel, rewrite the
+    # load commands and strip these absolute paths. Static builds need no
+    # rpath: repair tools leave a static wheel's binaries untouched, so
+    # build-tree paths would ship in it.
+    set(_NATIVE_RPATH "${LLAMACPP_LIB};${WHISPERCPP_LIB};${SDCPP_LIB}")
+    if(LLAMACPP_DYLIB_DIR)
+        set(_NATIVE_RPATH "${LLAMACPP_DYLIB_DIR};${_NATIVE_RPATH}")
+    endif()
+    set_target_properties(_native PROPERTIES
+        BUILD_RPATH "${_NATIVE_RPATH}"
+        INSTALL_RPATH "${_NATIVE_RPATH}"
+    )
+    # sd.cpp calls the CUDA driver API (cuInit etc.) and declares
+    # CUDA::cuda_driver PUBLIC; linking the bare .a/.lib drops that edge.
+    if(WITH_STABLEDIFFUSION AND GGML_CUDA)
+        find_package(CUDAToolkit REQUIRED)
+        list(APPEND _NATIVE_HOST_LIBS CUDA::cuda_driver)
+    endif()
     if(UNIX AND NOT APPLE)
-        target_link_libraries(_llama_native PRIVATE
+        # --no-as-needed keeps the backend libs (ggml-cuda, ggml-vulkan, ...)
+        # as NEEDED entries although no symbol from them is referenced (ggml
+        # dlopens backends). Ubuntu's default --as-needed strips them, and
+        # auditwheel then has nothing to bundle.
+        target_link_libraries(_native PRIVATE
+            ${_NATIVE_HOST_LIBS}
             -Wl,--no-as-needed ${DYLIBS} -Wl,--as-needed
             ${SYSTEM_LIBS})
     else()
-        target_link_libraries(_llama_native PRIVATE ${DYLIBS} ${SYSTEM_LIBS})
+        target_link_libraries(_native PRIVATE ${_NATIVE_HOST_LIBS} ${DYLIBS} ${SYSTEM_LIBS})
     endif()
 elseif(UNIX AND NOT APPLE)
-    # _GGML_LIBS is built once in the static-linking block above.
-    target_link_libraries(_llama_native PRIVATE
+    # Whole-archive keeps ggml's backend-registration static initializers.
+    target_link_libraries(_native PRIVATE
         -Wl,--whole-archive ${_GGML_LIBS} -Wl,--no-whole-archive
+        ${_NATIVE_HOST_LIBS}
         ${LIB_LLAMA} ${LIB_MTMD} ${MTMD_EXTRA_LIBS}
         ${SYSTEM_LIBS}
     )
 else()
-    target_link_libraries(_llama_native PRIVATE ${STATIC_LIBS} ${SYSTEM_LIBS})
+    # ld64 and MSVC keep the backend registrations without whole-archive.
+    target_link_libraries(_native PRIVATE ${_NATIVE_HOST_LIBS} ${STATIC_LIBS} ${SYSTEM_LIBS})
 endif()
-install(TARGETS _llama_native DESTINATION "inferna/llama")
-
-# Embedded server extension (nanobind) over cpp-httplib (MIT), staged from
-# llama.cpp's vendor/ tree by scripts/manage.py. httplib.cpp is compiled here
-# without OpenSSL; the extension calls no llama/ggml symbols, so links none.
-set(_HTTPLIB_DIR "${LLAMACPP_INCLUDE}/cpp-httplib")
-if(NOT EXISTS "${_HTTPLIB_DIR}/httplib.cpp")
-    message(FATAL_ERROR "cpp-httplib not found in ${_HTTPLIB_DIR}; restage llama.cpp headers with scripts/manage.py")
+if(HARDENING_LINK_OPTIONS)
+    target_link_options(_native PRIVATE ${HARDENING_LINK_OPTIONS})
 endif()
-
-if(INFERNA_ABI3)
-    set(_NB_SABI_ARGS STABLE_ABI)
-else()
-    set(_NB_SABI_ARGS "")
-endif()
-
-nanobind_add_module(_httplib NB_STATIC ${_NB_SABI_ARGS}
-    "${CMAKE_SOURCE_DIR}/src/inferna/llama/server/_httplib.cpp"
-    "${_HTTPLIB_DIR}/httplib.cpp"
-)
-
-target_include_directories(_httplib PRIVATE "${_HTTPLIB_DIR}")
-# llama-server's settings, from llama.cpp's vendor/cpp-httplib/CMakeLists.txt.
-target_compile_definitions(_httplib PRIVATE
-    CPPHTTPLIB_FORM_URL_ENCODED_PAYLOAD_MAX_LENGTH=1048576
-    CPPHTTPLIB_LISTEN_BACKLOG=512
-    CPPHTTPLIB_REQUEST_URI_MAX_LENGTH=32768
-    CPPHTTPLIB_TCP_NODELAY=1
-)
-target_compile_options(_httplib PRIVATE
-    "$<$<COMPILE_LANGUAGE:CXX>:${CXX_COMPILE_OPTIONS}>"
-)
-set_target_properties(_httplib PROPERTIES
-    CXX_STANDARD 17
-    CXX_STANDARD_REQUIRED ON
-    CXX_VISIBILITY_PRESET hidden
-    VISIBILITY_INLINES_HIDDEN ON
-)
-find_package(Threads REQUIRED)
-target_link_libraries(_httplib PRIVATE Threads::Threads)
-if(WIN32)
-    target_link_libraries(_httplib PRIVATE ws2_32)
-endif()
-
-install(TARGETS _httplib DESTINATION "inferna/llama/server")
-
-# Webui assets — generated by scripts/manage.py:_copy_webui_assets at
-# build time from build/llama.cpp/tools/server/public/. The .gz files are
-# .gitignored (regenerated each build), so scikit-build-core's
-# git-aware package walker excludes them from the wheel by default. An
-# explicit install(FILES) bypasses that filter and ships the bundle.
-# OPTIONAL so a wheel can still be built before `make` has populated the
-# directory (e.g. CI sdist→wheel pipelines that run the deps step first).
-file(GLOB _WEBUI_ASSETS
-    "${CMAKE_SOURCE_DIR}/src/inferna/llama/server/assets/webui/*.gz")
-if(_WEBUI_ASSETS)
-    install(FILES ${_WEBUI_ASSETS}
-        DESTINATION "inferna/llama/server/assets/webui")
-    message(STATUS "Webui assets: ${_WEBUI_ASSETS}")
-else()
-    message(WARNING "No webui assets found at "
-        "src/inferna/llama/server/assets/webui/*.gz — wheel will be built "
-        "without the embedded server's web UI. Run `make` (or `make "
-        "reset-webui`) to generate them, then rebuild the wheel.")
-endif()
-
-# _whisper_native extension (nanobind)
-if(WITH_WHISPER)
-    if(INFERNA_ABI3)
-        set(_NB_SABI_ARGS STABLE_ABI)
-    else()
-        set(_NB_SABI_ARGS "")
-    endif()
-
-    nanobind_add_module(_whisper_native NB_STATIC ${_NB_SABI_ARGS}
-        "${CMAKE_SOURCE_DIR}/src/inferna/whisper/_whisper_native.cpp"
-    )
-
-    target_include_directories(_whisper_native PRIVATE
-        "${CMAKE_SOURCE_DIR}/src/inferna"
-        "${CMAKE_SOURCE_DIR}/src/inferna/llama"
-        "${LLAMACPP_INCLUDE}"
-        "${WHISPERCPP_INCLUDE}"
-        "${CMAKE_SOURCE_DIR}/include"
-    )
-    target_link_directories(_whisper_native PRIVATE ${COMMON_LINK_DIRS})
-
-    target_compile_options(_whisper_native PRIVATE ${CXX_COMPILE_OPTIONS})
-    set_target_properties(_whisper_native PROPERTIES
-        CXX_STANDARD 17
-        CXX_STANDARD_REQUIRED ON
-    )
-
-    # All branches link llama's ggml (the single ggml this project ships).
-    if(WITH_DYLIB)
-        # See _llama_native: --no-as-needed retains backend libs (ggml-cuda
-        # etc.) in NEEDED so auditwheel/delocate can chase and bundle them.
-        if(UNIX AND NOT APPLE)
-            target_link_libraries(_whisper_native PRIVATE
-                ${LIB_WHISPER}
-                ${LIB_WHISPER_COMMON}
-                -Wl,--no-as-needed ${DYLIBS} -Wl,--as-needed
-                ${SYSTEM_LIBS}
-            )
-        else()
-            target_link_libraries(_whisper_native PRIVATE
-                ${LIB_WHISPER}
-                ${LIB_WHISPER_COMMON}
-                ${DYLIBS}
-                ${SYSTEM_LIBS}
-            )
-        endif()
-        set_target_properties(_whisper_native PROPERTIES
-            BUILD_RPATH "${LLAMACPP_DYLIB_DIR};${WHISPERCPP_LIB}"
-            INSTALL_RPATH "${LLAMACPP_DYLIB_DIR};${WHISPERCPP_LIB}"
-        )
-    elseif(UNIX AND NOT APPLE)
-        # Static linking on Linux against llama's shared ggml (whole-archived so
-        # the ggml backend-registration static initializers are retained).
-        target_link_libraries(_whisper_native PRIVATE
-            -Wl,--whole-archive ${_GGML_LIBS} -Wl,--no-whole-archive
-            "${LIB_WHISPER}"
-            "${LIB_WHISPER_COMMON}"
-            ${SYSTEM_LIBS}
-        )
-        set_target_properties(_whisper_native PROPERTIES
-            BUILD_RPATH "${LLAMACPP_LIB};${WHISPERCPP_LIB}"
-            INSTALL_RPATH "${LLAMACPP_LIB};${WHISPERCPP_LIB}"
-        )
-    else()
-        # macOS / Windows static against llama's ggml. No whole-archive:
-        # _llama_native links the same archives plainly on both, and ld64 / MSVC
-        # keep the backend registrations. Linking whisper without any ggml
-        # produced ~100 unresolved ggml_backend_* externals (LNK2019) on Windows.
-        target_link_libraries(_whisper_native PRIVATE
-            "${LIB_WHISPER}"
-            "${LIB_WHISPER_COMMON}"
-            ${_GGML_LIBS}
-            ${SYSTEM_LIBS}
-        )
-        if(APPLE)
-            set_target_properties(_whisper_native PROPERTIES
-                BUILD_RPATH "${LLAMACPP_LIB};${WHISPERCPP_LIB}"
-                INSTALL_RPATH "${LLAMACPP_LIB};${WHISPERCPP_LIB}"
-            )
-        endif()
-    endif()
-
-    install(TARGETS _whisper_native DESTINATION "inferna/whisper")
-endif()
-
-# _sd_native extension (nanobind)
-if(WITH_STABLEDIFFUSION)
-    if(INFERNA_ABI3)
-        set(_NB_SABI_ARGS STABLE_ABI)
-    else()
-        set(_NB_SABI_ARGS "")
-    endif()
-
-    nanobind_add_module(_sd_native NB_STATIC ${_NB_SABI_ARGS}
-        "${CMAKE_SOURCE_DIR}/src/inferna/sd/_sd_native.cpp"
-        "${CMAKE_SOURCE_DIR}/src/inferna/sd/stb_impl.cpp"
-    )
-
-    # SD needs its own include dir + llama.cpp's (for shared ggml headers).
-    # Do NOT add whisper include dirs — their duplicate ggml headers conflict
-    # via #pragma once (path-based guard).
-    target_include_directories(_sd_native PRIVATE
-        "${CMAKE_SOURCE_DIR}/src/inferna"
-        "${CMAKE_SOURCE_DIR}/src/inferna/llama"
-        "${LLAMACPP_INCLUDE}"
-        "${SDCPP_INCLUDE}"
-        "${CMAKE_SOURCE_DIR}/include"
-    )
-
-    target_compile_options(_sd_native PRIVATE ${CXX_COMPILE_OPTIONS})
-    set_target_properties(_sd_native PROPERTIES
-        CXX_STANDARD 17
-        CXX_STANDARD_REQUIRED ON
-    )
-
-
-    if(WITH_DYLIB AND NOT SD_USE_VENDORED_GGML)
-        # Dynamic: link libstable-diffusion.a statically, reuse llama.cpp's ggml dylibs.
-        # See _llama_native: --no-as-needed retains backend libs in NEEDED.
-        target_link_directories(_sd_native PRIVATE "${SDCPP_LIB}" ${COMMON_LINK_DIRS})
-        # sd.cpp calls the CUDA driver API (cuInit etc.) and declares
-        # CUDA::cuda_driver PUBLIC; linking the bare .a/.lib drops that edge.
-        set(_SD_DYLIB_EXTRA "")
-        if(GGML_CUDA)
-            find_package(CUDAToolkit REQUIRED)
-            list(APPEND _SD_DYLIB_EXTRA CUDA::cuda_driver)
-        endif()
-        if(UNIX AND NOT APPLE)
-            target_link_libraries(_sd_native PRIVATE
-                "${LIB_SD}"
-                -Wl,--no-as-needed ${DYLIBS} -Wl,--as-needed
-                ${_SD_DYLIB_EXTRA}
-                ${SYSTEM_LIBS}
-            )
-        else()
-            target_link_libraries(_sd_native PRIVATE
-                "${LIB_SD}"
-                ${DYLIBS}
-                ${_SD_DYLIB_EXTRA}
-                ${SYSTEM_LIBS}
-            )
-        endif()
-
-        set_target_properties(_sd_native PROPERTIES
-            BUILD_RPATH "${LLAMACPP_DYLIB_DIR};${SDCPP_LIB}"
-            INSTALL_RPATH "${LLAMACPP_DYLIB_DIR};${SDCPP_LIB}"
-        )
-    else()
-        # Static (or dynamic + SD_USE_VENDORED_GGML): choose ggml source
-        target_link_directories(_sd_native PRIVATE "${SDCPP_LIB}" ${COMMON_LINK_DIRS})
-
-        if(SD_USE_VENDORED_GGML)
-            # Use stable-diffusion.cpp's own vendored ggml libs
-            set(SD_GGML_LIB_DIR "${SDCPP_LIB}")
-        else()
-            # Default: use llama.cpp's ggml (unified across all backends)
-            set(SD_GGML_LIB_DIR "${LLAMACPP_LIB}")
-        endif()
-
-        static_lib(SD_LIB_GGML "${SD_GGML_LIB_DIR}" "ggml")
-        static_lib(SD_LIB_GGML_BASE "${SD_GGML_LIB_DIR}" "ggml-base")
-        static_lib(SD_LIB_GGML_CPU "${SD_GGML_LIB_DIR}" "ggml-cpu")
-        set(SD_GGML_LIBS ${SD_LIB_GGML} ${SD_LIB_GGML_BASE} ${SD_LIB_GGML_CPU})
-        if(GGML_METAL)
-            static_lib(SD_LIB_GGML_BLAS "${SD_GGML_LIB_DIR}" "ggml-blas")
-            static_lib(SD_LIB_GGML_METAL "${SD_GGML_LIB_DIR}" "ggml-metal")
-            list(APPEND SD_GGML_LIBS ${SD_LIB_GGML_BLAS} ${SD_LIB_GGML_METAL})
-        endif()
-        if(GGML_CUDA)
-            static_lib(SD_LIB_GGML_CUDA "${SD_GGML_LIB_DIR}" "ggml-cuda")
-            list(APPEND SD_GGML_LIBS ${SD_LIB_GGML_CUDA})
-        endif()
-        if(GGML_VULKAN)
-            static_lib(SD_LIB_GGML_VULKAN "${SD_GGML_LIB_DIR}" "ggml-vulkan")
-            list(APPEND SD_GGML_LIBS ${SD_LIB_GGML_VULKAN})
-        endif()
-        if(GGML_HIP)
-            static_lib(SD_LIB_GGML_HIP "${SD_GGML_LIB_DIR}" "ggml-hip")
-            list(APPEND SD_GGML_LIBS ${SD_LIB_GGML_HIP})
-        endif()
-        if(GGML_SYCL)
-            static_lib(SD_LIB_GGML_SYCL "${SD_GGML_LIB_DIR}" "ggml-sycl")
-            list(APPEND SD_GGML_LIBS ${SD_LIB_GGML_SYCL})
-        endif()
-        if(GGML_OPENCL)
-            static_lib(SD_LIB_GGML_OPENCL "${SD_GGML_LIB_DIR}" "ggml-opencl")
-            list(APPEND SD_GGML_LIBS ${SD_LIB_GGML_OPENCL})
-        endif()
-
-        if(UNIX AND NOT APPLE)
-            target_link_libraries(_sd_native PRIVATE
-                -Wl,--whole-archive ${SD_GGML_LIBS} -Wl,--no-whole-archive
-                "${LIB_SD}"
-                ${SYSTEM_LIBS}
-            )
-        else()
-            target_link_libraries(_sd_native PRIVATE
-                "${LIB_SD}" ${SD_GGML_LIBS} ${SYSTEM_LIBS}
-            )
-        endif()
-
-        set_target_properties(_sd_native PROPERTIES
-            BUILD_RPATH "${SD_GGML_LIB_DIR};${SDCPP_LIB}"
-            INSTALL_RPATH "${SD_GGML_LIB_DIR};${SDCPP_LIB}"
-        )
-    endif()
-
-    install(TARGETS _sd_native DESTINATION "inferna/sd")
-endif()
-
-# -----------------------------------------------------------------------------
-# sqlite-vector extension (vendored source, built as shared library)
-# -----------------------------------------------------------------------------
-
-set(_VECTOR_SRC_DIR "${CMAKE_SOURCE_DIR}/thirdparty/sqlite-vector")
-set(_VECTOR_SOURCES
-    "${_VECTOR_SRC_DIR}/sqlite-vector.c"
-    "${_VECTOR_SRC_DIR}/distance-cpu.c"
-    "${_VECTOR_SRC_DIR}/distance-avx2.c"
-    "${_VECTOR_SRC_DIR}/distance-avx512.c"
-    "${_VECTOR_SRC_DIR}/distance-sse2.c"
-    "${_VECTOR_SRC_DIR}/distance-neon.c"
-    "${_VECTOR_SRC_DIR}/distance-rvv.c"
-)
-
-add_library(vector SHARED ${_VECTOR_SOURCES})
-target_include_directories(vector PRIVATE "${_VECTOR_SRC_DIR}")
-# The AVX2 and AVX-512 kernels compile to nothing unless their ISA is enabled.
-# Enable it for those two files only, as upstream's Makefile does; runtime
-# dispatch then picks the best kernel the CPU supports.
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|i[3-6]86)$")
-    list(LENGTH CMAKE_OSX_ARCHITECTURES _VECTOR_N_ARCHS)
-    if(_VECTOR_N_ARCHS LESS_EQUAL 1)
-        include(CheckCCompilerFlag)
-        if(MSVC)
-            set(_VECTOR_AVX2_FLAGS /arch:AVX2)
-            set(_VECTOR_AVX512_FLAGS /arch:AVX512)
-        else()
-            set(_VECTOR_AVX2_FLAGS -mavx2 -mfma)
-            set(_VECTOR_AVX512_FLAGS -mavx512f -mavx512bw -mavx512vl -mavx512dq)
-        endif()
-        string(REPLACE ";" " " _VECTOR_AVX2_STR "${_VECTOR_AVX2_FLAGS}")
-        string(REPLACE ";" " " _VECTOR_AVX512_STR "${_VECTOR_AVX512_FLAGS}")
-        check_c_compiler_flag("${_VECTOR_AVX2_STR}" VECTOR_HAS_AVX2_FLAGS)
-        check_c_compiler_flag("${_VECTOR_AVX512_STR}" VECTOR_HAS_AVX512_FLAGS)
-        if(VECTOR_HAS_AVX2_FLAGS)
-            set_source_files_properties("${_VECTOR_SRC_DIR}/distance-avx2.c"
-                PROPERTIES COMPILE_OPTIONS "${_VECTOR_AVX2_FLAGS}")
-        endif()
-        if(VECTOR_HAS_AVX512_FLAGS)
-            set_source_files_properties("${_VECTOR_SRC_DIR}/distance-avx512.c"
-                PROPERTIES COMPILE_OPTIONS "${_VECTOR_AVX512_FLAGS}")
-        endif()
-    endif()
-endif()
-if(MSVC)
-    target_compile_options(vector PRIVATE /O2 /W3)
-else()
-    target_compile_options(vector PRIVATE -O3 -fPIC -Wall -Wextra -Wno-unused-parameter)
-endif()
-
-# No lib prefix — output is vector.so / vector.dylib / vector.dll
-set_target_properties(vector PROPERTIES
-    PREFIX ""
-    C_STANDARD 11
-)
-
-if(APPLE)
-    set_target_properties(vector PROPERTIES
-        SUFFIX ".dylib"
-        LINK_FLAGS "-dynamiclib -undefined dynamic_lookup"
-    )
-elseif(WIN32)
-    set_target_properties(vector PROPERTIES SUFFIX ".dll")
-else()
-    set_target_properties(vector PROPERTIES SUFFIX ".so")
-endif()
-
-install(TARGETS vector DESTINATION "inferna/rag")
+install(TARGETS _native DESTINATION "inferna")
 
 # -----------------------------------------------------------------------------
 # Install build_config.json

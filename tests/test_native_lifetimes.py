@@ -3,6 +3,8 @@
 import gc
 import sys
 
+import pytest
+
 import inferna.llama.llama_cpp as cy
 
 GRAMMAR = 'root ::= "yes" | "no"'
@@ -67,4 +69,43 @@ def test_grammar_sampler_outlives_its_model_reference(model_path):
     assert vocab.token_to_piece(token, 0, False) in ("yes", "no", " yes", " no", "y", "n")
     ctx.close()
     del sampler, ctx, model, vocab
+    gc.collect()
+
+
+class TestNoneAndUnboundArguments:
+    """Typed arguments must reject None instead of reading a C field from it."""
+
+    def test_vocab_arguments_reject_none(self):
+        s = cy.LlamaSampler()
+        for call in (
+            lambda: s.add_grammar(None, GRAMMAR, "root"),
+            lambda: s.add_dry(None, 0.8, 1.75, 2, 64, []),
+        ):
+            with pytest.raises(TypeError):
+                call()
+
+    def test_sample_rejects_none_context(self):
+        s = cy.LlamaSampler()
+        s.add_greedy()
+        with pytest.raises(TypeError):
+            s.sample(None, -1)
+
+    def test_attach_threadpool_rejects_none(self, model_path):
+        model = cy.LlamaModel(model_path, verbose=False)
+        ctx = cy.LlamaContext(model)
+        with pytest.raises(TypeError):
+            cy.llama_attach_threadpool(ctx, None, None)
+        del ctx, model
+        gc.collect()
+
+
+def test_attached_threadpool_kept_alive(model_path):
+    # the module-level attach held no reference, so the pools could be freed under the context
+    model = cy.LlamaModel(model_path, verbose=False)
+    ctx = cy.LlamaContext(model)
+    tp = cy.GgmlThreadPool(cy.GgmlThreadPoolParams(2))
+    before = sys.getrefcount(tp)
+    cy.llama_attach_threadpool(ctx, tp, tp)
+    assert sys.getrefcount(tp) > before
+    del ctx, model, tp
     gc.collect()

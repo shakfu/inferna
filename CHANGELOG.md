@@ -22,7 +22,99 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ## [Unreleased]
 
+Phases 1 to 4 of [docs/dev/inferna-restructured.md](docs/dev/inferna-restructured.md). Ports the binding, CLI, build and download fixes of cyllama `1.0.0a1` (section 9). Removes the agent, RAG, integration and server layers (section 8); they remain in [cyllama](https://github.com/shakfu/cyllama). Links the three bindings into one extension (section 5.1). Supports free-threaded CPython (section 7).
+
+### Added
+
+- **Free-threaded CPython 3.13t and 3.14t.** The extension declares `Py_MOD_GIL_NOT_USED`, so importing inferna keeps the GIL disabled, and the CPU release builds `cp313t` and `cp314t` wheels. Contexts on one `LlamaModel` decode in parallel on separate threads. GPU wheels stay GIL-only until each backend passes `tests/ft/`. `make test-ft` runs the suite on 3.14t.
+
+- **The low-level llama bindings raise on concurrent use.** `LlamaContext`, `LlamaSampler`, `LlamaBatch`, `LlamaBatchExt`, the `Mtmd*` objects and sd's `Upscaler` raise `RuntimeError` when a second thread, or a callback such as a custom sampler's `apply()`, calls one while a native call runs. Before, they had no guard: `close()` during a `decode()` on another thread freed the context under it, also on a GIL build. The guard is a C++ flag held across the GIL release. `nb::lock_self()` would not hold: a free-threaded critical section is suspended while the thread is detached. Details: [docs/dev/runtime-guard.md](docs/dev/runtime-guard.md#native-guards-and-free-threading).
+
+### Security
+
+- **Model downloads are confined and verified.** A file name from a remote manifest may no longer leave `~/.cache/llama.cpp`: an absolute or `../` name could write anywhere. Repository names and tags are restricted to safe characters, and `LLAMA_CACHE_MODEL_ENDPOINT` must be http(s). `Authorization` is dropped when a redirect changes host, as Hugging Face `resolve/` URLs do. Resuming sends `If-Range`, so a file changed upstream is downloaded whole instead of appended to the old partial file. A Docker blob is checked against its manifest digest.
+
+- **Release builds verify upstream commits.** `scripts/versions.toml` gains a `[commits]` table. `manage.py` deletes the checkout and fails when a pinned tag resolves to any other commit, in builds and in `check-vendor`. Before, a force-moved upstream tag compiled into every wheel unnoticed.
+
+- **Release builds pin their tools.** `pyproject.toml` pins scikit-build-core and nanobind; `manage.py` pins the wheel-repair tools (`REPAIR_TOOLS`) and the CI cmake and ninja. The Windows Vulkan SDK, whose loader DLL ships in the wheel, is pinned to 1.4.363.1 and checked against its sha256 instead of fetching "latest".
+
+- **Hardened builds.** Linux extensions build with `-fstack-protector-strong`, `_FORTIFY_SOURCE=2` and full RELRO. Static builds no longer set build-tree run paths, which repair tools leave in a static wheel. On Windows, loading the backends removes the current directory from the DLL search order, which came before `PATH`, where the CUDA runtime is found.
+
+- **`manage.py clean`, `bump` and `info --snapshot` refuse to run outside the repository.** Project paths follow the working directory, so `clean --reset` from another directory deleted that directory's `.venv`, `build/` and `dist/`.
+
+- **`LlamaServer` passes the API key as `LLAMA_API_KEY`.** On the `llama-server` command line, any local user could read it from the process list.
+
+- **Archive extraction in `manage.py` refuses escaping members.** The string-prefix check accepted a sibling such as `dest_evil/` for `dest/`, and symlinks were not checked; tar extraction now also uses `filter="data"`.
+
+### Fixed
+
+- **Inputs that aborted or segfaulted the interpreter now raise.**
+  - `LlamaContext.decode`/`encode` raise `ValueError` for a batch over `n_batch`, or over `n_ubatch` when attention is non-causal or the call is an encode. llama.cpp `GGML_ASSERT`s both.
+  - `LlamaVocab` accessors, `token_to_piece` and `detokenize` raise `IndexError` for a token id outside the vocabulary. llama.cpp's `.at()` threw `std::out_of_range` through the C ABI, and `is_control` read past the table.
+  - `LlamaBatch` rejects negative sizes, `n_seq_max < 1`, and use after `close()`. A closed batch is not returned to the batch pool.
+  - `GGUFContext` gains `close()`; its accessors raise on a closed context and on out-of-range key or tensor ids, which gguf asserts on.
+  - `fold` rejects `n_out < 2 * n_pad`, which sized its output negative.
+  - `MtmdContext.get_output_embeddings` and `MtmdBatch.get_output_embd` check `n_embd` against the model's `n_embd_inp`, and the context getter checks `n_tokens` against the last encoded chunk. Both read past the buffer with caller-supplied sizes. `eval_chunks` and `MtmdAudioGenerator.step_prompt` reject an `n_batch` over the context's.
+  - stable-diffusion.cpp aborted on a 1- or 2-channel init, control, ref or video image; these are expanded to RGB(A), as sd-cli does.
+
+- **Binding fixes.**
+  - `detokenize` keeps leading whitespace, and retries with the size llama.cpp asks for instead of failing over `text_len_max`.
+  - A progress callback that returns `None` no longer aborts the model load.
+  - `add_grammar` names the cause when the grammar is invalid or lacks the root rule.
+  - `SDImageGenParams.set_loras` keeps its old value when an entry is bad. It cleared its buffers first, leaving the params pointing at destroyed path strings.
+  - `set_ref_images`/`set_pm_id_images` raise `TypeError` on a non-`SDImage` element and keep the previous images.
+  - `SDImage.from_numpy` rejects float arrays (a `[0, 1]` image became all 0s and 1s), out-of-range integers, and shapes other than 2-D or 3-D. `SDImage.load_ppm` raises on a truncated file.
+  - `SDContext` validates its five remaining model paths.
+  - stb reads UTF-8 paths on Windows and refuses images over 32768 px per side.
+  - The module-level `llama_attach_threadpool` keeps the pools alive while the context uses them.
+
+- **Model loading, context creation and multimodal calls release the GIL.** `LlamaModel` loading, `LlamaContext` creation, and `MtmdContext` init, `tokenize`, `encode_chunk` and `eval_chunks` held it, so every other Python thread stopped for the duration.
+
+- **`inferna transcribe` applies its flags.**
+  - It used one thread by default (`threading.active_count()`); it now uses the physical cores.
+  - Beam size, best-of, `--max-len`, `--max-context`, thresholds, `--prompt`, `--suppress-regex`, `--detect-language` and `--no-fallback` were parsed and dropped. They now reach whisper. Beam search is used when `--beam-size` exceeds 1, as upstream whisper-cli does, which makes the default slower.
+  - `-o` names the outputs, and two inputs with the same file stem are refused instead of overwriting each other.
+  - The model loads once for all inputs.
+  - Multichannel WAV is downmixed; interleaved stereo was passed as mono at twice the length. WAV decodes into a typed array instead of a list of Python floats.
+  - `--processors`, `--offset-n`, `--output-words` and `--print-colors` print a warning that they are unsupported.
+
+- **`inferna sd` applies its flags.** `video` passes `--init-img`, `--end-img`, `--eta`, `--moe-boundary` and `--flow-shift`; it loaded the images and dropped them. `SDContext.generate_video` gains `flow_shift`. `img2img`, `inpaint` and `controlnet` default to the input image's size; a default `--width` of 512 made that unreachable. The inpaint mask loads as one channel, and inpaint passes `--slg-scale`.
+
+- **Release tooling.**
+  - `manage.py bump` parses PEP 440 pre-releases; `--pre` and `--release` step through them. It rejected the current `1.0.0a0`.
+  - `manage.py --version` reads `pyproject.toml`; it printed 0.0.4.
+  - `manage.py` accepts CMake booleans (`ON`/`OFF`) in env flags; it read them as invalid and used the default.
+  - `GGML_NATIVE` and `GGML_CPU_ALL_VARIANTS` reach the whisper.cpp and stable-diffusion.cpp builds. Upstream defaults `GGML_NATIVE` to ON, and only the llama.cpp builder forwarded it.
+  - `make check` refuses wheels not tagged `macosx_11_0`, `manylinux` or `win`, which marks a local build that delocate never repaired.
+
+- **`LlamaServer` finds `llama-server` on `PATH`.** The bare-name fallback tested the working directory.
+
+- **Every wheel build audits run paths and hardening.** `scripts/audit_wheel.py` fails a wheel with a run path that is not `$ORIGIN`- or `@`-relative, or with a Linux extension lacking RELRO or BIND_NOW. The CPU abi3 build now runs it, as the GPU builds did. It no longer reports delocate's `/DLC/...` install ids as external dependencies.
+
+### Removed
+
+- **Agents, RAG, integrations and the servers.** inferna `1.0.0a0` is a pre-release, so they go without a deprecation cycle. Each has a cyllama equivalent under the same name (`cyllama.agents`, `cyllama.rag`, ...).
+  - `inferna.agents`: ReAct, constrained and contract agents, tools, ACP, MCP, JSON-RPC, workflows, sessions, and `inferna agent`.
+  - `inferna.rag`: pipelines, vector stores, loaders, splitters, rerankers, and `inferna rag`. The sqlite-vector build goes with it.
+  - `inferna.integrations`: the LangChain and OpenAI-compatible adapters.
+  - `inferna.llama.server.python` and `.embedded`, the cpp-httplib extension, the bundled web UI, `inferna server`, `make webui` and `make fetch-webui`. `inferna.llama.server.ServerConfig` is now the `LlamaServer` config. Run upstream `llama-server` directly or through `LlamaServer`.
+  - From `LLM`: `tools=`, `tool_choice=` and `Response.tool_calls`; the response cache (`cache_size=`, `cache_ttl=`, `cache_info()`, `cache_clear()`); the MCP methods and `chat_with_tools`. `FunctionCall`, `ToolCall` and `ResponseCacheInfo` leave the top-level package. The prompt (KV prefix) cache stays.
+  - The `/tools` and `/agent*` commands of `inferna chat`.
+  - `inferna.llama.decision.systemone_response` and `load_decision_model`, which only the servers called. `DecisionModel.answer()` is unchanged.
+
+- **`LlamaBatch` embedding mode.** `embd` now defaults to 0, and any other value raises `ValueError`. The mode had no way to fill its embedding array; use `LlamaBatchExt.add_embd`.
+
+- **`inferna sd` flags that did nothing.** `--skip-layer-start`, `--skip-layer-end`, `--guidance` and `--img-cfg-scale` were parsed and never used.
+
 ### Changed
+
+- **One extension, `inferna._native`, with `llama`, `whisper` and `sd` submodules.** It replaces `inferna.llama._llama_native`, `inferna.whisper._whisper_native` and `inferna.sd._sd_native`. The public modules (`inferna.llama.llama_cpp`, `inferna.whisper.whisper_cpp`, `inferna.sd.stable_diffusion`) are unchanged. In static builds each extension linked its own copy of ggml, so a process using llama and whisper held two backend registries and two log states. Now ggml is linked once. Logging is shared as a result: `llama_log_set` and `whisper_log_set` both set ggml's one log callback, so `inferna.whisper.disable_logging()` also silences ggml output from llama. A build without whisper or sd raises `ImportError` naming `WITH_WHISPER` or `WITH_STABLEDIFFUSION`. The C++ sources moved to `src/inferna/_native/`.
+
+- **Model loads release the GIL in whisper and sd**, as llama's already did: `WhisperContext`, `WhisperVadContext`, `SDContext` and `Upscaler` construction, and `Upscaler.upscale`.
+
+- **stable-diffusion.cpp always uses llama.cpp's ggml.** Two static ggml copies cannot link into one extension, so `SD_USE_VENDORED_GGML` and `manage.py build --sd-vendored-ggml` are removed; CMake rejects the variable. Static GPU wheels had linked sd against leejet's ggml fork. They now lack what shared mode lacks: INT8 ConvRot model files are rejected, FP8 safetensors load as F16, and SageAttention is unavailable.
+
+- **`Embedder` moved to `inferna.embedder`**, with `EmbeddingResult`, `CacheInfo` and `PoolingType`. It was `inferna.rag.Embedder`. `inferna embed` is unchanged.
 
 - **CUDA wheels target `75-real;80-virtual` instead of `75`.** Ampere and newer GPUs JIT-compiled `compute_75` PTX, which compiles out ggml's Ampere+ kernels. Prompt processing with flash attention at 4096 context is 12-25% faster on an RTX 4060; Turing keeps native SASS. cyllama's wheels shrank by about 2.5 MB. Benchmarks and rejected options: cyllama's [docs/dev/cuda-wheel.md](https://github.com/shakfu/cyllama/blob/main/docs/dev/cuda-wheel.md).
 

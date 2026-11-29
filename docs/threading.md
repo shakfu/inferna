@@ -23,9 +23,7 @@ This page is for users writing multi-threaded or async code with inferna. It cov
 | `SDContext` | **No** — one per thread | Same situation. The inferna runtime guard is your only safety net here. |
 | `Embedder` | **No** — one per thread | Holds a `LlamaContext` internally. Concurrent calls raise `RuntimeError`. Same guard pattern as `LLM`. |
 | `AsyncLLM` | One instance per LLM, **shared across coroutines is fine** | Wraps an `LLM` plus an internal `asyncio.Lock` that serializes concurrent `await llm(...)` calls cleanly. |
-| `SqliteVectorStore` | **No** — rejects cross-thread use | Backed by stdlib `sqlite3` with `check_same_thread=True`. The rejection is automatic and surfaces as `sqlite3.ProgrammingError`. For concurrent access, open a separate `SqliteVectorStore` instance per thread on the same DB file (SQLite handles the cross-process locking). |
 | `GenerationConfig` | **Yes** | Plain dataclass of generation parameters. No mutable state worth racing on. |
-| `RAGConfig` | **Yes** | Same — plain dataclass. |
 | `LlamaModel` | Yes for read-only metadata, no for inference | The model weights themselves are immutable after load, so reading model metadata (vocab size, n_params, chat template) is safe. The `LlamaContext` derived from it is the dangerous part. |
 | `Embedder` cache | Yes (internal lock) | The `Embedder`'s LRU cache uses an internal lock for its own bookkeeping. The Embedder *as a whole* still isn't safe to share because of the underlying context. |
 
@@ -144,7 +142,7 @@ The streaming `__call__` holds the busy lock until the generator is exhausted, c
 
 This is the canonical pattern for sync web servers, batch jobs, and worker pools. See the `threading.local()` example above. Tradeoff: linear memory in worker count, but no lock contention.
 
-On CPU, the workers still share cores and memory bandwidth. Each `LLM` defaults to all physical cores, so N workers decoding at once run N times too many threads. Give each `n_threads=resolve_n_threads(share=N)`, as above. On a 16-core machine, two contexts with 16 threads each decoded 28% slower in total than two with 8. `PythonServer` and `EmbeddedServer` split cores across `n_parallel` slots the same way.
+On CPU, the workers still share cores and memory bandwidth. Each `LLM` defaults to all physical cores, so N workers decoding at once run N times too many threads. Give each `n_threads=resolve_n_threads(share=N)`, as above. On a 16-core machine, two contexts with 16 threads each decoded 28% slower in total than two with 8.
 
 ### Pattern 2: `AsyncLLM` (recommended for async servers)
 
@@ -197,8 +195,6 @@ async def handler():
 
 The LLM was created on the main asyncio thread but the actual call runs on a worker. **This works** even though it crosses thread boundaries — there's no concurrent access, just sequential ownership transfer. The runtime guard catches contention, not thread identity.
 
-This is the pattern `AsyncReActAgent.run` uses internally.
-
 **Caveat:** if you call this from multiple coroutines simultaneously, they will race — `asyncio.to_thread` does not serialize them. Either wrap with your own `asyncio.Lock`, or just use `AsyncLLM` which does this for you.
 
 ### Pattern 4: process-level parallelism
@@ -227,46 +223,9 @@ if __name__ == "__main__":
 
 Tradeoffs vs. thread-per-LLM: higher memory (each process has its own copy of model weights — can be mitigated with `mmap`), higher startup cost, but bypasses the GIL entirely and isolates crashes.
 
-## SqliteVectorStore: a different rule, same outcome
+## Free-threaded Python
 
-`SqliteVectorStore` is the one inferna type with cross-thread protection that does NOT come from inferna itself — it's inherited from stdlib `sqlite3`, which defaults to `check_same_thread=True`:
-
-```python
-# ❌ Don't do this
-from inferna.rag import SqliteVectorStore
-
-store = SqliteVectorStore(dimension=384, db_path="vectors.db")
-
-def worker():
-    store.search([0.1] * 384, k=5)  # raises sqlite3.ProgrammingError
-
-threading.Thread(target=worker).start()
-```
-
-You'll get something like:
-
-```text
-sqlite3.ProgrammingError: SQLite objects created in a thread can only
-be used in that same thread.
-```
-
-**Fix:** open a separate `SqliteVectorStore` instance per thread on the same DB file. SQLite handles the cross-process file locking for you:
-
-```python
-# ✅ One SqliteVectorStore instance per thread on the same DB file
-from inferna.rag import SqliteVectorStore
-
-DB = "vectors.db"
-
-def worker():
-    with SqliteVectorStore.open(DB) as store:
-        results = store.search([0.1] * 384, k=5)
-        # ...
-
-threading.Thread(target=worker).start()
-```
-
-Or, if all your workers are reading and you want a thread-pool pattern, give each worker its own long-lived `SqliteVectorStore` instance (analogous to the LLM `threading.local()` pattern above).
+inferna ships `cp313t` and `cp314t` CPU wheels. Importing it keeps the GIL disabled. The rule above is unchanged. The low-level `LlamaContext`, `LlamaSampler` and `LlamaBatch` raise `RuntimeError` on concurrent use, as `LLM` does. Separate contexts on one `LlamaModel` run in parallel without the GIL. GPU backends are not yet verified without the GIL and ship GIL-only wheels.
 
 ## Backend-specific caveats
 

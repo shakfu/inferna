@@ -84,12 +84,9 @@ def _patches_seen(monkeypatch, builder_cls) -> list[str]:
     return seen
 
 
-@pytest.mark.parametrize("vendored", ["0", "1"])
-def test_sd_never_gets_ggml_patches(tmp_path, monkeypatch, vendored):
-    # Shared mode compiles llama.cpp's patched tree; vendored mode compiles
-    # leejet's fork, which upstream-ggml patches do not match.
+def test_sd_never_gets_ggml_patches(tmp_path, monkeypatch):
+    # SD compiles llama.cpp's ggml tree, which LlamaCppBuilder already patched.
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("SD_USE_VENDORED_GGML", vendored)
     monkeypatch.setattr(manage.GgmlBuilder, "_apply_patch", lambda self, p: seen.append(p.name))
     seen: list[str] = []
     manage.StableDiffusionCppBuilder()._apply_source_patches()
@@ -100,14 +97,5 @@ def test_sd_never_gets_ggml_patches(tmp_path, monkeypatch, vendored):
 @pytest.mark.parametrize("cls_name", ["LlamaCppBuilder", "WhisperCppBuilder"])
 def test_other_trees_always_get_ggml_patches(tmp_path, monkeypatch, cls_name):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("SD_USE_VENDORED_GGML", "0")
     seen = _patches_seen(monkeypatch, getattr(manage, cls_name))
     assert any(n.startswith("ggml-") for n in seen)
-
-
-def test_sqlite_vector_gets_only_its_own_patch(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    seen: list[str] = []
-    monkeypatch.setattr(manage.Builder, "_apply_patch", lambda self, p: seen.append(p.name))
-    manage.SqliteVectorBuilder()._apply_source_patches()
-    assert seen == ["sqlite-vector-inferna.patch"]

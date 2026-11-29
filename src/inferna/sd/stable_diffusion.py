@@ -1,5 +1,5 @@
 """
-Python-side wrapper around the nanobind ``_sd_native`` extension.
+Python-side wrapper around the nanobind ``inferna._native.sd`` bindings.
 
 The native module exposes raw bindings only. This module adds:
   - IntEnum classes for the C enum types
@@ -24,7 +24,12 @@ from collections import namedtuple
 from enum import IntEnum
 from typing import Any, Callable, List, Optional, Tuple, Union
 
-from . import _sd_native as _n  # type: ignore[attr-defined]
+from inferna import _native as _ext
+
+if not hasattr(_ext, "sd"):
+    raise ImportError("inferna was built without stable-diffusion.cpp; rebuild with WITH_STABLEDIFFUSION=1")
+
+from inferna._native import sd as _n  # noqa: E402
 
 _logger = logging.getLogger(__name__)
 
@@ -51,7 +56,7 @@ except ImportError:
 # reference-image arguments. On an older pin it only understands the
 # auto_resize_ref_image / increase_ref_index booleans, so any other key set on
 # SDImageGenParams.ref_image_args round-trips through Python but does not reach
-# the generator. See the compatibility note in _sd_native.cpp.
+# the generator. See the compatibility note in _native/sd/sd.cpp.
 SUPPORTS_REF_IMAGE_ARGS: bool = _n.SUPPORTS_REF_IMAGE_ARGS
 
 
@@ -297,6 +302,14 @@ class SDImage:
     def from_numpy(cls, arr: Any) -> "SDImage":
         if not HAS_NUMPY:
             raise ImportError("numpy is required for from_numpy()")
+        arr = np.asarray(arr)
+        # A [0, 1] float image cast to uint8 became all 0s and 1s.
+        if arr.dtype.kind not in "uib":
+            raise TypeError(f"from_numpy needs integer pixels in [0, 255], got dtype {arr.dtype}")
+        if arr.ndim not in (2, 3):
+            raise ValueError(f"from_numpy needs shape (H, W) or (H, W, C), got {arr.shape}")
+        if arr.dtype != np.uint8 and arr.size and (arr.min() < 0 or arr.max() > 255):
+            raise ValueError("from_numpy needs pixel values in [0, 255]")
         return cls(_n.SDImage.from_numpy(arr))
 
     @classmethod
@@ -394,6 +407,8 @@ class SDImage:
             if max_val != 255:
                 raise ValueError(f"Unsupported max value: {max_val}. Only 255 supported.")
             data = f.read(w * h * 3)
+        if len(data) != w * h * 3:
+            raise ValueError(f"Truncated PPM: expected {w * h * 3} bytes of pixel data, got {len(data)}")
         if not HAS_NUMPY:
             raise ImportError("numpy is required for load_ppm()")
         arr = np.frombuffer(data, dtype=np.uint8).reshape((h, w, 3)).copy()
@@ -571,6 +586,15 @@ class SDSampleParams(_n.SDSampleParams):
 # =============================================================================
 
 
+def _native_images(images: list[SDImage]) -> list[Any]:
+    out = []
+    for i, img in enumerate(images):
+        if not isinstance(img, SDImage):
+            raise TypeError(f"images[{i}] must be an SDImage, got {type(img).__name__}")
+        out.append(img._native)
+    return out
+
+
 class SDImageGenParams(_n.SDImageGenParams):
     def __init__(
         self,
@@ -621,12 +645,14 @@ class SDImageGenParams(_n.SDImageGenParams):
         self.control_strength = strength
 
     def set_ref_images(self, images: list[SDImage]) -> None:
+        natives = _native_images(images)  # before any state changes, so a bad element keeps the old images
         self._ref_images_pyref = list(images)
-        super().set_ref_images([img._native for img in images])
+        super().set_ref_images(natives)
 
     def set_pm_id_images(self, images: list[SDImage]) -> None:
+        natives = _native_images(images)
         self._pm_id_images_pyref = list(images)
-        super().set_pm_id_images([img._native for img in images])
+        super().set_pm_id_images(natives)
 
     # ---- VAE tiling tuple shims (kept for API compatibility) ------------------
 
@@ -862,6 +888,7 @@ class SDContext(_n.SDContext):
         vace_strength: float = 1.0,
         fps: int = -1,
         loras: Optional[List[dict[str, Any]]] = None,
+        flow_shift: float = float("inf"),
     ) -> List[SDImage]:
         sm = int(sample_method) if sample_method is not None else int(SampleMethod.COUNT)
         sc = int(scheduler) if scheduler is not None else int(Scheduler.COUNT)
@@ -885,6 +912,7 @@ class SDContext(_n.SDContext):
             end_image._native if end_image is not None else None,
             fps,
             loras if loras is not None else [],
+            flow_shift,
         )
         return [SDImage(native) for native in out]
 

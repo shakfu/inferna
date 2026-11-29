@@ -56,7 +56,6 @@ UPSTREAMS: tuple[tuple[str, str, str], ...] = (
     ("llama_cpp", "llama.cpp", "ggml-org/llama.cpp"),
     ("whisper_cpp", "whisper.cpp", "ggml-org/whisper.cpp"),
     ("stable_diffusion_cpp", "stable-diffusion.cpp", "leejet/stable-diffusion.cpp"),
-    ("sqlite_vector", "sqlite-vector", "sqliteai/sqlite-vector"),
 )
 
 

@@ -128,69 +128,6 @@ if __name__ == "__main__":
         print(f"Bot: {response}\n")
 ```
 
-## Agents
-
-### Calculator Agent
-
-```python
-#!/usr/bin/env python3
-"""Agent that can perform calculations."""
-
-from inferna import LLM
-from inferna.agents import ReActAgent, tool
-from inferna.agents.tools import calculator  # safe arithmetic, no eval
-
-MODEL = "models/Llama-3.2-1B-Instruct-Q8_0.gguf"
-
-@tool
-def sqrt(n: float) -> str:
-    """Calculate the square root of a number."""
-    import math
-    return str(math.sqrt(n))
-
-if __name__ == "__main__":
-    llm = LLM(MODEL)
-    agent = ReActAgent(llm=llm, tools=[calculator, sqrt], verbose=True)
-
-    result = agent.run("What is the square root of 144 plus 25?")
-    print(f"\nFinal answer: {result.answer}")
-```
-
-### Web Search Agent (Mock)
-
-```python
-#!/usr/bin/env python3
-"""Agent with mock web search capability."""
-
-from inferna import LLM
-from inferna.agents import ReActAgent, tool
-
-MODEL = "models/Llama-3.2-1B-Instruct-Q8_0.gguf"
-
-# Mock search results for demonstration
-MOCK_DATA = {
-    "python": "Python is a programming language created by Guido van Rossum in 1991.",
-    "rust": "Rust is a systems programming language focused on safety and performance.",
-    "javascript": "JavaScript is a scripting language primarily used for web development.",
-}
-
-@tool
-def search(query: str) -> str:
-    """Search for information about a topic."""
-    query_lower = query.lower()
-    for key, value in MOCK_DATA.items():
-        if key in query_lower:
-            return value
-    return "No results found."
-
-if __name__ == "__main__":
-    llm = LLM(MODEL)
-    agent = ReActAgent(llm=llm, tools=[search], verbose=True)
-
-    result = agent.run("What is Python and who created it?")
-    print(f"\nFinal answer: {result.answer}")
-```
-
 ## Server Examples
 
 ### FastAPI Server

@@ -89,7 +89,7 @@ src/inferna/
 
 inferna builds four extensions today. `_llama_native` and `_whisper_native` both link `--whole-archive ${_GGML_LIBS}` on Linux static builds (`CMakeLists.txt:676`, `:803`). A process that imports both holds two copies of ggml, each with its own backend registry. This has not been tested for a fault. It is still the wrong base for free-threading and for shared GPU state.
 
-The new build links ggml once into `_native`. llama, whisper and sd become nanobind submodules (`m.def_submodule`). `_httplib` is removed with the Python servers (section 8).
+The new build links ggml once into `_native`. llama, whisper and sd become nanobind submodules (`m.def_submodule`). `_httplib` is removed with the Python servers (section 8). stable-diffusion.cpp can no longer link its vendored ggml fork (`SD_USE_VENDORED_GGML`), so static GPU builds lose its fork-only features: INT8 ConvRot, native FP8 and SageAttention.
 
 ### 5.2 Choosing modules
 
@@ -172,6 +172,13 @@ Ownership: each array holds a capsule owning a heap copy. Pointers into llama.cp
 4. Global upstream state is initialised once with `std::call_once`. That state is `llama_backend_init`, `ggml_backend_load_all`, the log callback and the sd progress callbacks.
 5. Every upstream call that can run longer than about 1 ms releases the GIL: load, decode, encode, sample, transcribe, generate image.
 6. Close order is enforced in C++. A `Session` holds a `std::shared_ptr` to its `Model`, so a model cannot be freed under a live context. This is cyllama's close-order fix, enforced by construction.
+
+Phase 4 departs from rules 2-4 for the low-level bindings:
+
+- Rule 2 uses a per-object C++ flag (`inferna::Busy`), not `nb::lock_self()`. A free-threaded critical section is suspended while the thread is detached, so it does not cover a call under `gil_scoped_release`. A second caller raises, as the whisper and sd locks already did.
+- Rule 3: control vectors are per context, so they take the context flag. LoRA loading takes the model's `nb::ft_mutex`.
+- Rule 4 uses `nb::ft_mutex`, not `std::call_once`. `ggml_backend_load_all` must stay callable after plugins are installed, and `llama_backend_free` can follow `llama_backend_init`.
+- Rule 6 already held: every child wrapper keeps a reference to its `LlamaModel`, which has no `close()`.
 
 ### 7.2 Input guards
 

@@ -1,7 +1,8 @@
 name: build-cibw-abi3
 
 # Release build for the CPU/Metal wheels. Produces one wheel per platform
-# tagged cp312-abi3-<plat>, importable on CPython 3.12+.
+# tagged cp312-abi3-<plat>, importable on CPython 3.12+, plus cp313t and
+# cp314t wheels for the free-threaded interpreters, which abi3 does not cover.
 #
 # Builds with INFERNA_ABI3=ON (see docs/dev/abi3.md).
 #
@@ -119,9 +120,85 @@ jobs:
           CMAKE_C_COMPILER_LAUNCHER: ccache
           CMAKE_CXX_COMPILER_LAUNCHER: ccache
 
+      # Run paths, Linux hardening and external deps; the GPU legs already audit.
+      - name: Audit built wheels
+        shell: bash
+        run: |
+          PY=$(command -v python3 || command -v python)
+          for w in wheelhouse/*.whl; do
+            "$PY" scripts/audit_wheel.py "$w"
+          done
+
       - uses: actions/upload-artifact@v7
         with:
           name: abi3-wheels-${{ matrix.os }}
+          path: ./wheelhouse/*.whl
+
+  # Free-threaded wheels. The stable ABI excludes free-threaded CPython
+  # (until abi3t), so each version gets its own wheel. The pyproject
+  # test-command runs tests/ft, which asserts the GIL stays disabled.
+  build_ft_wheels:
+    name: Build free-threaded wheels for ${{ matrix.os }}
+    runs-on: ${{ matrix.runs-on }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: linux-intel
+            runs-on: ubuntu-24.04
+          - os: windows-intel
+            runs-on: windows-latest
+          - os: macos-arm
+            runs-on: macos-latest
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Cache thirdparty deps
+        uses: actions/cache@v5
+        with:
+          path: thirdparty/
+          # same key as build_wheels: the deps do not depend on the Python ABI
+          key: deps-abi3-${{ matrix.os }}-${{ hashFiles('scripts/manage.py', 'scripts/versions.toml', 'scripts/patches/*.patch', 'scripts/cmake/*.cmake', 'pyproject.toml', '.github/workflows/build-cibw-abi3.yml') }}
+
+      - name: Set CCACHE_DIR to workspace
+        if: runner.os != 'Windows'
+        shell: bash
+        run: echo "CCACHE_DIR=${{ github.workspace }}/.ccache" >> "$GITHUB_ENV"
+
+      - name: ccache
+        if: runner.os != 'Windows'
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: ccache-ft-${{ matrix.os }}
+          evict-old-files: 1d
+
+      - name: Build free-threaded wheels
+        uses: pypa/cibuildwheel@v3.4.1
+        env:
+          CIBW_BUILD: "cp313t-* cp314t-*"
+          CIBW_ENABLE: cpython-freethreading
+          CIBW_ENVIRONMENT_PASS_LINUX: >-
+            CCACHE_DIR
+            CCACHE_DEPEND
+            CMAKE_C_COMPILER_LAUNCHER
+            CMAKE_CXX_COMPILER_LAUNCHER
+          CCACHE_DIR: ${{ runner.os == 'Linux' && '/project/.ccache' || format('{0}/.ccache', github.workspace) }}
+          CCACHE_DEPEND: 1
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+
+      - name: Audit built wheels
+        shell: bash
+        run: |
+          PY=$(command -v python3 || command -v python)
+          for w in wheelhouse/*.whl; do
+            "$PY" scripts/audit_wheel.py "$w"
+          done
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ft-wheels-${{ matrix.os }}
           path: ./wheelhouse/*.whl
 
   # Verify the abi3 wheel actually imports and runs on every Python
@@ -211,17 +288,12 @@ jobs:
           #                foo.cpython-3XX-<plat>.so
           #   Windows:     abi3 -> foo.pyd (no tag); version-specific ->
           #                foo.cp3XX-win_amd64.pyd
-          # inferna/rag/vector.* is excluded: it is a plain C shared
-          # library (sqlite-vector) loaded by SQLite, not a CPython
-          # extension, so it has no Python ABI to check.
           python -c "
           import pathlib, re, inferna
           root = pathlib.Path(inferna.__file__).parent
           bad = []
           for ext in ('*.so', '*.pyd', '*.dylib'):
               for p in root.rglob(ext):
-                  if p.parent.name == 'rag' and p.stem.split('.')[0] == 'vector':
-                      continue
                   if p.suffix == '.pyd':
                       # Windows: abi3 wheels produce plain name.pyd (no
                       # soabi tag). Reject anything carrying a
@@ -259,12 +331,6 @@ jobs:
 
           from inferna.llama import llama_cpp
           print('llama_cpp extension loaded')
-
-          from inferna.agents import ReActAgent, ConstrainedAgent, ContractAgent, tool
-          print('agents loaded')
-
-          from inferna.integrations.openai_compat import OpenAICompatibleClient
-          print('integrations loaded')
 
           try:
               from inferna.whisper import whisper_cpp
@@ -309,8 +375,8 @@ jobs:
           "
 
   collect_wheels:
-    name: Collect all abi3 wheels
-    needs: build_wheels
+    name: Collect all abi3 and free-threaded wheels
+    needs: [build_wheels, build_ft_wheels]
     runs-on: ubuntu-24.04
     steps:
       - name: Download all abi3 wheel artifacts
@@ -318,6 +384,12 @@ jobs:
         with:
           path: artifacts
           pattern: abi3-wheels-*
+
+      - name: Download all free-threaded wheel artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+          pattern: ft-wheels-*
 
       - name: Collect into single directory
         run: |

@@ -15,11 +15,11 @@ from pathlib import Path
 import pytest
 
 import inferna.llama.llama_cpp as cy
-from inferna.llama import _llama_native as N
+from inferna._native import llama as N
 
 ROOT = Path(__file__).resolve().parent.parent
 INCLUDE = ROOT / "thirdparty" / "llama.cpp" / "include"
-NATIVE_SOURCES = sorted((ROOT / "src" / "inferna" / "llama").rglob("*.[ch]pp"))
+NATIVE_SOURCES = sorted((ROOT / "src" / "inferna" / "_native" / "llama").rglob("*.[ch]pp"))
 
 pytestmark = pytest.mark.skipif(not (INCLUDE / "llama.h").exists(), reason="llama.cpp headers not built")
 
@@ -235,6 +235,7 @@ def _enums(header: str, prefix: str) -> dict:
 
 @pytest.fixture(scope="module")
 def native_source() -> str:
+    assert NATIVE_SOURCES, "no binding sources found"
     text = "".join(_strip_c(p.read_text(errors="ignore")) for p in NATIVE_SOURCES)
     # a name inside an error message is not a binding
     return re.sub(r'"(?:[^"\\\n]|\\.)*"', '""', text)
@@ -293,7 +294,7 @@ def _enum_cases():
 @pytest.mark.parametrize("name,values", _enum_cases(), ids=[c[0] for c in _enum_cases()])
 def test_enum_matches_header(name, values):
     missing = sorted(k for k in values if not hasattr(N, k))
-    assert not missing, f"{name}: not exported by _llama_native_enums.cpp: {missing}"
+    assert not missing, f"{name}: not exported by _native/llama/enums.cpp: {missing}"
     wrong = {k: (getattr(N, k), v) for k, v in values.items() if getattr(N, k) != v}
     assert not wrong, f"{name}: (exported, header) values differ: {wrong}"
 

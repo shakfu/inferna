@@ -75,14 +75,24 @@ jobs:
           path: thirdparty/
           key: deps-${{ inputs.wheel_kind == 'abi3' && 'abi3-' || '' }}vulkan-windows-${{ inputs.link_mode }}-${{ hashFiles('scripts/manage.py', 'scripts/versions.toml', 'scripts/patches/*.patch', 'scripts/cmake/*.cmake', 'pyproject.toml', '.github/workflows/_gpu-build-vulkan-windows.yml') }}
 
+      # Pinned and checksummed: vulkan-1.dll from this installer ships in the wheel,
+      # and "latest" made two builds of one tag differ. To update, set both values;
+      # the hash is `shasum -a 256` of the installer at the new version's URL.
       - name: Install Vulkan SDK
         shell: pwsh
+        env:
+          VK_VERSION: "1.4.363.1"
+          VK_SHA256: "c02932bd9a968b22d404536108adaacac908c081cd6b0113f5bfefc523dd0a6a"
         run: |
-          $VK_LATEST = (Invoke-RestMethod -Uri "https://vulkan.lunarg.com/sdk/latest/windows.json").windows
-          Write-Host "Latest Vulkan SDK: ${VK_LATEST}"
+          $VK_LATEST = $env:VK_VERSION
           $VK_URL = "https://sdk.lunarg.com/sdk/download/${VK_LATEST}/windows/vulkan-sdk.exe"
           Write-Host "Downloading Vulkan SDK from ${VK_URL}..."
           Invoke-WebRequest -Uri $VK_URL -OutFile vulkan-sdk.exe
+          $actual = (Get-FileHash -Algorithm SHA256 vulkan-sdk.exe).Hash.ToLower()
+          if ($actual -ne $env:VK_SHA256) {
+            Write-Error "Vulkan SDK checksum mismatch: expected $env:VK_SHA256, got $actual"
+            exit 1
+          }
           Write-Host "Installing Vulkan SDK..."
           Start-Process -FilePath .\vulkan-sdk.exe -ArgumentList "--accept-licenses --default-answer --confirm-command install" -Wait -NoNewWindow
           $VK_PATH = "C:\VulkanSDK\${VK_LATEST}"
@@ -112,7 +122,6 @@ jobs:
             GGML_METAL=0
             GGML_NATIVE=OFF
             WITH_DYLIB=${{ inputs.link_mode == 'dynamic' && '1' || '0' }}
-            SD_USE_VENDORED_GGML=${{ inputs.link_mode == 'dynamic' && '0' || '1' }}
             ${{ inputs.extra_cibw_env }}
           CIBW_TEST_COMMAND: ""
           CIBW_REPAIR_WHEEL_COMMAND_WINDOWS: >

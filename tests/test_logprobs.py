@@ -112,22 +112,3 @@ class TestLogprobsLive:
         record = llm._build_token_logprob(llm._ctx, llm.vocab.token_bos(), oversize)
         assert len(record.top_logprobs) == llm.vocab.n_vocab
         assert all(isinstance(tl, TopLogprob) for tl in record.top_logprobs)
-
-    def test_logprobs_bypasses_response_cache(self, llm_with_cache: LLM) -> None:
-        # The cache stores Response objects. A cached entry from a
-        # plain call would not carry the per-token logprobs the new
-        # caller asked for, so the second call must miss the cache and
-        # produce its own logprobs list.
-        plain = llm_with_cache("Hi.")
-        assert plain.logprobs is None
-        with_lp = llm_with_cache("Hi.", logprobs=True)
-        assert with_lp.logprobs is not None and len(with_lp.logprobs) > 0
-
-
-@pytest.fixture(scope="module")
-def llm_with_cache(model_path: str):
-    instance = LLM(model_path, verbose=False, cache_size=4, config=_FAST_CFG)
-    yield instance
-    instance.close()
-    del instance
-    gc.collect()

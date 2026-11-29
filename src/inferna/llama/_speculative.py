@@ -9,10 +9,10 @@ from __future__ import annotations
 import sys
 from typing import TYPE_CHECKING
 
-from . import _llama_native as _N
+from inferna._native import llama as _N
 
 if TYPE_CHECKING:
-    from ._llama_native import LlamaContext
+    from inferna._native.llama import LlamaContext
 
 # upstream's draft chain is top-k(10); p_min is compared against its top candidate
 _DRAFT_TOP_K = 10

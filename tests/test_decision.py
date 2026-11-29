@@ -1,4 +1,4 @@
-"""Decision models (inferna.llama.decision) and the /v1/systemone server route.
+"""Decision models (inferna.llama.decision).
 
 Expected answers are pinned from upstream llama-server b11669 on CPU. Each
 model's tests skip when its file is not in models/. `make llama-server` builds
@@ -10,7 +10,6 @@ import gc
 import json
 import os
 import random
-import signal
 import socket
 import subprocess
 import time
@@ -23,8 +22,7 @@ import array
 import math
 
 import inferna.llama.llama_cpp as cy
-from inferna.llama.decision import DecisionModel, get_decision_type, systemone_response
-from inferna.llama.server import EmbeddedServer, PythonServer, ServerConfig
+from inferna.llama.decision import DecisionModel, get_decision_type
 from conftest import MODELS_DIR
 from test_training import tiny_metadata
 
@@ -157,11 +155,6 @@ def _post(port, path, body):
             return resp.status, json.load(resp)
     except urllib.error.HTTPError as e:
         return e.code, json.load(e)
-
-
-def _get(port, path):
-    with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}") as resp:
-        return json.load(resp)
 
 
 def _tiny_model(decision_type=None):
@@ -359,8 +352,6 @@ class TestSynthetic:
         req = {**README_REQUEST, **extra}
         with pytest.raises(NotImplementedError, match="not supported"):
             dm.answer(req)
-        status, body = systemone_response(dm, req, "m")
-        assert status == 501 and body["error"]["type"] == "not_supported_error"
 
     def test_media_errors(self):
         dm = _synthetic_decision("pplx-decider")
@@ -466,53 +457,6 @@ class TestLaya:
     def test_invalid_requests(self, laya, request_, match):
         with pytest.raises(ValueError, match=match):
             laya.answer(request_)
-
-
-def _start(kind, model_file):
-    saved = signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)
-    port = _free_port()
-    cls = EmbeddedServer if kind == "embedded" else PythonServer
-    server = cls(ServerConfig(model_path=str(model_file), port=port, n_ctx=1024, n_parallel=1))
-    assert server.start()
-    return server, port, saved
-
-
-def _stop(server, saved):
-    server.stop()
-    signal.signal(signal.SIGINT, saved[0])
-    signal.signal(signal.SIGTERM, saved[1])
-
-
-@needs_laya
-@pytest.mark.parametrize("kind", ["embedded", "python"])
-def test_server_systemone(kind, laya):
-    server, port, saved = _start(kind, LAYA)
-    try:
-        status, body = _post(port, "/v1/systemone", README_REQUEST)
-        assert status == 200
-        # the server's model runs on the same backend as the in-process one
-        expected = laya.answer(README_REQUEST)
-        assert body["usage"] == expected["usage"]
-        _assert_close(body["answers"], expected["answers"])
-
-        status, body = _post(port, "/v1/systemone", {"state": "s"})
-        assert status == 400
-        assert "questions" in body["error"]["message"]
-
-        assert _get(port, "/v1/models")["data"][0]["architecture"] == {"output_modalities": ["decisions"]}
-    finally:
-        _stop(server, saved)
-
-
-@pytest.mark.parametrize("kind", ["embedded", "python"])
-def test_server_systemone_not_a_decision_model(kind, model_path):
-    server, port, saved = _start(kind, model_path)
-    try:
-        status, body = _post(port, "/v1/systemone", README_REQUEST)
-        assert status == 501
-        assert "architecture" not in _get(port, "/v1/models")["data"][0]
-    finally:
-        _stop(server, saved)
 
 
 # -- parity with a live upstream llama-server ------------------------------------

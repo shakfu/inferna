@@ -1,7 +1,7 @@
 """Documentation must not show ``eval`` on model-produced input.
 
 Tool arguments come from the LLM, so a copied ``eval`` example runs whatever a
-prompt-injected document asks for. Use ``inferna.agents.tools.calculator``.
+prompt-injected document asks for.
 """
 
 import re

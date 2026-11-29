@@ -52,7 +52,7 @@ Examples:
 
     # run everything, one family, or one case
     python rwt.py test --cuda test-all
-    python rwt.py test --cuda test-rag-all
+    python rwt.py test --cuda test-gen-all
     python rwt.py test --cuda test-sd-3 --timeout 600
 
     # against a venv somewhere else; the backend is detected from what is
@@ -1602,7 +1602,6 @@ class ModelRegistry:
 
     # Which tests need which models.
     SD_REQUIREMENTS: list[str] = ["z-image-turbo", "ae", "qwen3-4b"]
-    RAG_REQUIREMENTS: list[str] = ["qwen3-4b", "bge-small-en"]
 
     # One text per line -- the format `inferna embed -f` expects. Deliberately
     # includes a cluster about mortality so the `--similarity "death and dying"`
@@ -1817,7 +1816,7 @@ class TestSuite:
 
     # Every test family, in the order `test-all` runs them: cheap and
     # fast-failing first, the multi-minute image cases last.
-    FAMILY_ORDER: tuple[str, ...] = ("embed", "transcribe", "gen", "rag", "sd")
+    FAMILY_ORDER: tuple[str, ...] = ("embed", "transcribe", "gen", "sd")
 
     # What `run --fast` runs in place of `test-all`. The sd cases dominate the
     # wall clock and mostly re-exercise the same three modules, so the third --
@@ -1864,7 +1863,6 @@ class TestSuite:
         "embed": "Embedding",
         "transcribe": "Transcription",
         "gen": "Generation",
-        "rag": "RAG",
         "sd": "Stable Diffusion",
     }
 
@@ -1875,7 +1873,6 @@ class TestSuite:
             "embed": {"1": self.embed_1},
             "transcribe": {"1": self.transcribe_1},
             "gen": {"1": self.gen_1, "2": self.gen_2, "3": self.gen_3},
-            "rag": {"1": self.rag_1, "2": self.rag_2},
             "sd": {"1": self.sd_1, "2": self.sd_2, "3": self.sd_3},
         }
         # Declared separately from FAMILY_ORDER so a family added to one and not
@@ -1897,18 +1894,13 @@ class TestSuite:
         """
         return f"z_turbo_{n}.png"
 
-    def rag_db(self) -> Path:
-        """Vector store the persistent rag case builds. Named here for the same
-        reason as :meth:`sd_output`: `clean` sweeps it, and only what it writes."""
-        return self.env.paths.root / "vector.db"
-
     def images(self) -> list[Path]:
         """The images the sd cases write, one per case."""
         return [self.env.paths.root / self.sd_output(n) for n in sorted(self.families["sd"])]
 
     def outputs(self) -> list[Path]:
         """Every file the suite leaves in the project root."""
-        return [*self.images(), self.rag_db()]
+        return self.images()
 
     def run_sd(self, n: str, argv: list[str], backend: str, timeout: float | None) -> int:
         """Run sd case `n` with its own `argv`, then check the image it wrote."""
@@ -2108,74 +2100,6 @@ class TestSuite:
                 file=sys.stderr,
             )
         return rc
-
-    # -- rag ----------------------------------------------------------------
-
-    def rag_1(self, backend: str, timeout: float | None) -> int:
-        """in-memory index + query."""
-        paths = self.models.ensure_models(ModelRegistry.RAG_REQUIREMENTS)
-        corpus = self.models.ensure_corpus()
-        return self.env.inferna(
-            [
-                "rag",
-                "-m",
-                str(paths["qwen3-4b"]),
-                "-e",
-                str(paths["bge-small-en"]),
-                "-f",
-                str(corpus),
-                # The case script omits -p and drops into an interactive chat loop,
-                # which a smoke test cannot drive; a single query exercises the same
-                # index -> retrieve -> generate path and then exits.
-                "-p",
-                "What does this text say about death?",
-                "-n",
-                "128",
-                "--sources",
-            ],
-            env=self.env.env_for(backend),
-            timeout=timeout,
-        )
-
-    def rag_2(self, backend: str, timeout: float | None) -> int:
-        """persistent sqlite vector store (build + reopen)."""
-        paths = self.models.ensure_models(ModelRegistry.RAG_REQUIREMENTS)
-        corpus = self.models.ensure_corpus()
-        db = self.rag_db()
-        if db.exists():
-            db.unlink()  # start from nothing so the create path is covered
-
-        def query(prompt: str) -> int:
-            return self.env.inferna(
-                [
-                    "rag",
-                    "-m",
-                    str(paths["qwen3-4b"]),
-                    "-e",
-                    str(paths["bge-small-en"]),
-                    "-f",
-                    str(corpus),
-                    "--db",
-                    str(db),
-                    "-p",
-                    prompt,
-                    "-n",
-                    "128",
-                ],
-                env=self.env.env_for(backend),
-                timeout=timeout,
-            )
-
-        rc = query("What does this text say about death?")
-        if rc != 0:
-            return rc
-        if not db.exists():
-            print(f"error: --db was given but no store was created at {db}", file=sys.stderr)
-            return 1
-        # Second pass reopens the existing store instead of re-embedding: the whole
-        # point of --db, and the only part a single run would not cover.
-        print(f"-- reopening existing store ({db.stat().st_size} bytes)")
-        return query("What is the mountain in this text?")
 
     # -- target bookkeeping -------------------------------------------------
 
@@ -2402,7 +2326,7 @@ class Cli:
             print(f"removing {venv}")
             shutil.rmtree(venv)
         # The cases run with the project root as cwd, so a run leaves z_turbo_*.png
-        # and vector.db behind there for the next `git status` to report.
+        # behind there for the next `git status` to report.
         keep = self.suite.images() if getattr(args, "keep_images", False) else []
         for out in self.suite.outputs():
             if not out.exists():

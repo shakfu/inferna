@@ -12,13 +12,11 @@ Complete guide to using inferna for LLM inference.
 
 4. [Streaming Generation](#streaming-generation)
 
-5. [Framework Integrations](#framework-integrations)
+5. [Advanced Features](#advanced-features)
 
-6. [Advanced Features](#advanced-features)
+6. [Performance Optimization](#performance-optimization)
 
-7. [Performance Optimization](#performance-optimization)
-
-8. [Troubleshooting](#troubleshooting)
+7. [Troubleshooting](#troubleshooting)
 
 ## Getting Started
 
@@ -113,55 +111,12 @@ inferna embed -m models/bge-small.gguf --similarity "machine learning" -f corpus
 inferna embed -m models/bge-small.gguf -t "hello" --pooling cls --no-normalize
 ```
 
-### RAG (Retrieval-Augmented Generation)
-
-```bash
-# Single query against a directory of documents
-inferna rag -m models/llama.gguf -e models/bge-small.gguf \
-    -d docs/ -p "How do I configure X?" --stream
-
-# Index specific files and enter interactive mode
-inferna rag -m models/llama.gguf -e models/bge-small.gguf \
-    -f guide.md -f faq.md
-
-# With system instruction, top-k, and similarity threshold
-inferna rag -m models/llama.gguf -e models/bge-small.gguf \
-    -d docs/ -p "Summarize the architecture" \
-    -s "Answer in one paragraph" -k 3 --threshold 0.4
-
-# Show source chunks used for the answer
-inferna rag -m models/llama.gguf -e models/bge-small.gguf \
-    -f manual.md -p "What are the limits?" --sources
-```
-
-**Options:**
-
-| Flag | Description |
-|------|-------------|
-| `-m, --model` | Path to GGUF generation model (required) |
-| `-e, --embedding-model` | Path to GGUF embedding model (required) |
-| `-f, --file` | File to index (repeatable) |
-| `-d, --dir` | Directory to index (repeatable) |
-| `--glob` | Glob pattern for directory loading (default: `**/*`) |
-| `-p, --prompt` | Single query (omit for interactive mode) |
-| `-s, --system` | System instruction |
-| `-n, --max-tokens` | Maximum tokens to generate (default: 200) |
-| `--temperature` | Generation temperature (default: 0.8) |
-| `-k, --top-k` | Number of chunks to retrieve (default: 5) |
-| `--threshold` | Minimum similarity threshold |
-| `-ngl, --n-gpu-layers` | GPU layers to offload (default: -1) |
-| `--stream` | Stream output tokens |
-| `--sources` | Show source chunks with similarity scores |
-
 ### Other Commands
 
 ```bash
-inferna server -m models/llama.gguf       # OpenAI-compatible API server
-inferna server -m models/llama.gguf -w    # ...plus browser chat UI at http://127.0.0.1:8080/
 inferna transcribe -m models/ggml-base.en.bin audio.wav
 inferna tts -m models/tts.gguf -p "Hello world"
 inferna sd txt2img --model models/sd.gguf --prompt "a sunset"
-inferna agent run task.yaml            # Run agents
 inferna memory -m models/llama.gguf    # GPU memory estimation
 inferna info                           # Build and backend info
 ```
@@ -378,80 +333,6 @@ response = gen(
 )
 
 print(f"\nTotal tokens: {len(tokens_seen)}")
-```
-
-## Framework Integrations
-
-### OpenAI-Compatible API
-
-Drop-in replacement for OpenAI client:
-
-```python
-from inferna.integrations.openai_compat import OpenAICompatibleClient
-
-client = OpenAICompatibleClient(
-    model_path="models/llama.gguf",
-    temperature=0.7
-)
-
-# Chat completions
-response = client.chat.completions.create(
-    messages=[
-        {"role": "system", "content": "You are a helpful assistant."},
-        {"role": "user", "content": "What is Python?"}
-    ],
-    max_tokens=200
-)
-
-print(response.choices[0].message.content)
-
-# Streaming
-for chunk in client.chat.completions.create(
-    messages=[{"role": "user", "content": "Count to 5"}],
-    stream=True
-):
-    if chunk.choices[0].delta.content:
-        print(chunk.choices[0].delta.content, end="")
-```
-
-### LangChain Integration
-
-Use with LangChain chains and agents:
-
-```python
-from inferna.integrations import InfernaLLM
-
-# Note: Requires langchain to be installed
-# pip install langchain
-
-llm = InfernaLLM(
-    model_path="models/llama.gguf",
-    temperature=0.7,
-    max_tokens=500
-)
-
-# Use in chains
-from langchain.prompts import PromptTemplate
-from langchain.chains import LLMChain
-
-prompt = PromptTemplate.from_template(
-    "Tell me about {topic} in {style} style"
-)
-
-chain = LLMChain(llm=llm, prompt=prompt)
-
-result = chain.run(topic="AI", style="simple")
-print(result)
-
-# Streaming with callbacks
-from langchain.callbacks.streaming_stdout import StreamingStdOutCallbackHandler
-
-llm_streaming = InfernaLLM(
-    model_path="models/llama.gguf",
-    temperature=0.7,
-    streaming=True,
-    callbacks=[StreamingStdOutCallbackHandler()]
-)
 ```
 
 ## Advanced Features
@@ -715,8 +596,6 @@ See the `tests/examples/` directory for complete working examples:
 - `generate_example.py` - Basic generation
 
 - `speculative_example.py` - Speculative decoding
-
-- `integration_example.py` - Framework integrations
 
 ## Next Steps
 
