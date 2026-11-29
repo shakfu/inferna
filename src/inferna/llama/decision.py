@@ -29,7 +29,7 @@ import re
 import threading
 from typing import Any, Optional, Tuple, Union
 
-from inferna._vendor.jinja2.sandbox import ImmutableSandboxedEnvironment
+from inferna._native.core import render_template
 
 from .llama_cpp import (
     LLAMA_PROCESS_TYPE_DECODE,
@@ -169,17 +169,6 @@ def _check_media(body: dict[str, Any]) -> None:
                 raise NotImplementedError("image and audio input are not supported for decisions")
 
 
-def _tojson(
-    value: Any,
-    ensure_ascii: bool = False,
-    indent: Optional[int] = None,
-    separators: Optional[Tuple[str, str]] = None,
-    sort_keys: bool = False,
-) -> str:
-    # same defaults as llama.cpp's jinja engine: no key sorting, no ASCII escaping
-    return json.dumps(value, ensure_ascii=ensure_ascii, indent=indent, separators=separators, sort_keys=sort_keys)
-
-
 def _confidence_choice(probs: list[float]) -> float:
     if len(probs) < 2:
         return 1.0
@@ -260,9 +249,7 @@ class DecisionModel:
             source = None
         if not source:
             raise ValueError('decision model has no "systemone" template')
-        env = ImmutableSandboxedEnvironment(trim_blocks=True, lstrip_blocks=True)
-        env.filters["tojson"] = _tojson
-        self._template = env.from_string(source)
+        self._template = source  # rendered by llama.cpp's jinja engine, as server-decision.cpp
 
         self.temperatures: dict[str, float] = {}
         self.score_bias: dict[int, list[float]] = {}  # number of levels -> offset of each level
@@ -503,7 +490,7 @@ class DecisionModel:
                 mark_option=_D1OMNI_MARK_OPTION,
             )
         inp["images"] = []
-        return str(self._template.render(**inp))
+        return str(render_template(self._template, inp))
 
     def _laya_tokens(self, tokens: list[int], n_options: int) -> Tuple[list[int], list[int]]:
         """Cut question and options to max_head_tokens as in training; return (tokens, marker positions).

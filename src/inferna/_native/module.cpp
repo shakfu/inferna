@@ -10,6 +10,8 @@ NB_MODULE(_native, m) {
 
     nb::module_ llama = m.def_submodule("llama", "llama.cpp and mtmd bindings.");
     inferna::init_llama(llama);
+    nb::module_ core = m.def_submodule("core", "High-level Model and Session, implemented in C++.");
+    inferna::init_core(core);
 #ifdef INFERNA_WITH_WHISPER
     nb::module_ whisper = m.def_submodule("whisper", "whisper.cpp bindings.");
     inferna::init_whisper(whisper);

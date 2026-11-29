@@ -47,7 +47,7 @@ def _under(name: str, roots: tuple[str, ...]) -> str | None:
     return next((r for r in roots if name == r or name.startswith(r + ".")), None)
 
 
-SOURCES = sorted(p for p in PKG.rglob("*.py") if "_vendor" not in p.parts)
+SOURCES = sorted(PKG.rglob("*.py"))
 
 
 def _violations() -> list[str]:

@@ -4,7 +4,7 @@ Covers ``llama.h``, ``mtmd.h``, ``mtmd-helper.h`` and ``gguf.h``. A llama.cpp
 bump that adds a function, an enum value or a field of a struct the bindings
 use fails here until the binding uses it or ``KNOWN_UNWRAPPED`` /
 ``KNOWN_UNBOUND_FIELDS`` records why not. A name counts as bound when it
-appears in the C++ sources under ``src/inferna/llama`` outside comments and
+appears in the C++ sources under ``src/inferna/_native/{llama,core}`` outside comments and
 string literals; the check is by name, not signature. The headers are the
 vendored copies the extension was compiled against.
 """
@@ -19,7 +19,10 @@ from inferna._native import llama as N
 
 ROOT = Path(__file__).resolve().parent.parent
 INCLUDE = ROOT / "thirdparty" / "llama.cpp" / "include"
-NATIVE_SOURCES = sorted((ROOT / "src" / "inferna" / "_native" / "llama").rglob("*.[ch]pp"))
+# core/ holds code shared with the llama bindings, such as the checked sampler.
+NATIVE_SOURCES = sorted(
+    p for d in ("llama", "core") for p in (ROOT / "src" / "inferna" / "_native" / d).rglob("*.[ch]pp")
+)
 
 pytestmark = pytest.mark.skipif(not (INCLUDE / "llama.h").exists(), reason="llama.cpp headers not built")
 
@@ -48,7 +51,6 @@ KNOWN_UNWRAPPED = {
         "llama_state_seq_get_data": "covered by llama_state_seq_get_data_ext",
         "llama_state_seq_set_data": "covered by llama_state_seq_set_data_ext",
         "llama_load_mode_from_str": "reimplemented over llama_load_mode_name; llama.cpp aborts on an unknown name",
-        "llama_batch_get_one": "reimplemented as an owned LlamaBatch; llama.cpp's borrows the token buffer",
         **{
             f"llama_{n}": "NextN / DFlash speculative-decoding API; not bound yet"
             for n in (

@@ -83,8 +83,7 @@ class TestBatchGenerator:
         gen = BatchGenerator(model_path=model_path, batch_size=512, n_ctx=2048, n_seq_max=4, verbose=False)
 
         assert gen.model is not None
-        assert gen.ctx is not None
-        assert gen.vocab is not None
+        assert gen.session is not None
         assert gen.n_seq_max == 4
 
     def test_generate_batch_basic(self, model_path):
@@ -338,38 +337,6 @@ class TestBatchPooling:
         # Results should be identical
         assert response_no_pool == response_pool
 
-    def test_batch_generator_multiple_generations_with_pooling(self, model_path):
-        """Test that pooling works correctly across multiple generations."""
-        from inferna.llama.llama_cpp import get_batch_pool_stats, reset_batch_pool
-
-        reset_batch_pool()
-
-        # Test that BatchGenerator with pooling can generate multiple times
-        # Each generation should work correctly even when batches are reused
-        gen = BatchGenerator(model_path=model_path, n_seq_max=2, verbose=False, use_pooling=True)
-
-        config = GenerationConfig(max_tokens=5, temperature=0.0)
-
-        # First generation
-        prompts1 = ["Hello", "Hi"]
-        responses1 = gen.generate_batch(prompts1, config)
-        assert len(responses1) == 2
-
-        # After first generation, batch should be in pool
-        stats = get_batch_pool_stats()
-        assert stats["total_pooled_batches"] >= 1
-
-        # Create a new generator to use pooled batches
-        gen2 = BatchGenerator(model_path=model_path, n_seq_max=2, verbose=False, use_pooling=True)
-
-        # Second generation with same config should reuse batch
-        prompts2 = ["Hey", "Howdy"]
-        responses2 = gen2.generate_batch(prompts2, config)
-        assert len(responses2) == 2
-
-        reset_batch_pool()
-
-
 class TestBatchGeneratorCleanup:
     """Test BatchGenerator resource cleanup mechanisms."""
 
@@ -378,14 +345,14 @@ class TestBatchGeneratorCleanup:
         gen = BatchGenerator(model_path=model_path, n_seq_max=2, verbose=False)
 
         assert gen.model is not None
-        assert gen.ctx is not None
+        assert gen.session is not None
         assert gen.is_closed is False
 
         gen.close()
 
         assert gen.is_closed is True
         assert gen.model is None
-        assert gen.ctx is None
+        assert gen.session is None
 
     def test_close_idempotent(self, model_path):
         """Test that close() can be called multiple times safely."""

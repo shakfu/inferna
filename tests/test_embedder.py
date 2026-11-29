@@ -614,9 +614,9 @@ class TestEmbedderClose:
 
     def test_close_frees_context(self, model_path: str):
         emb = Embedder(model_path, n_ctx=512, n_gpu_layers=0)
-        ctx = emb._ctx
+        native = emb._emb
         emb.close()
-        assert ctx.is_valid is False
+        assert native.is_valid is False
 
     def test_close_drops_every_model_reference(self, model_path: str):
         """LlamaModel has no close() and no weakref support, so check that
@@ -625,7 +625,7 @@ class TestEmbedderClose:
         model = emb._model
         baseline = sys.getrefcount(model)
         emb.close()
-        # The context and the vocab view each held a reference. An object held
+        # The native Embedder held a reference. An object held
         # only by a local gives the expected count: 3.14 stopped counting the
         # local itself, so the number differs by version.
         lone = object()
@@ -638,12 +638,12 @@ class TestEmbedderClose:
 
         class _Recorder:
             def close(self) -> None:
-                calls.append("ctx")
+                calls.append("emb")
 
-        emb._ctx = _Recorder()
+        emb._emb = _Recorder()
         emb.close()
         emb.close()
-        assert calls == ["ctx"]
+        assert calls == ["emb"]
 
     def test_use_after_close_raises_clearly(self, model_path: str):
         emb = Embedder(model_path, n_ctx=512, n_gpu_layers=0)

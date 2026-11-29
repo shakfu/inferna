@@ -693,16 +693,7 @@ class MtmdTTSGenerator:
         """The prompt the backbone decodes: ``text``, or its "tts" template rendering if the model has one."""
         if not self.tts_template:
             return text
-        from .._internal.chat_template import _apply_jinja
-
-        return _apply_jinja(
-            self.model,
-            [{"role": "user", "content": text}],
-            add_generation_prompt=True,
-            template_str=self.tts_template,
-            language=self.lang or "",
-            voice=self.voice or "",
-        )
+        return str(self.model.tts_prompt(text, self.lang or "", self.voice or ""))
 
     def stream(self, text: str) -> Iterator[bytes]:
         """Synthesize ``text``, yielding 16-bit mono WAV chunks as they are vocoded.

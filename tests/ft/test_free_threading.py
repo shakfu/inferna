@@ -109,3 +109,33 @@ def test_shared_context_never_crashes(model):
 
     results = _run_parallel(hammer, N_THREADS)
     assert sum(r["ok"] for r in results) > 0
+
+
+def test_parallel_core_sessions_match_serial(model_path):
+    from inferna import core
+
+    m = core.Model(model_path)
+    o = core.SamplerOptions()
+    o.temperature = 0.0
+
+    def run(i):
+        s = core.Session(m, n_ctx=256, n_threads=2, n_threads_batch=2)
+        return s.generate(PROMPTS[i], o, max_tokens=N_TOKENS).tokens
+
+    serial = [run(i) for i in range(N_THREADS)]
+    assert _run_parallel(run, N_THREADS) == serial
+
+
+def test_parallel_core_streams_match_serial(model_path):
+    from inferna import core
+
+    m = core.Model(model_path)
+    o = core.SamplerOptions()
+    o.temperature = 0.0
+
+    def run(i):
+        s = core.Session(m, n_ctx=256, n_threads=2, n_threads_batch=2)
+        return "".join(s.stream(PROMPTS[i], o, max_tokens=N_TOKENS))
+
+    serial = [run(i) for i in range(N_THREADS)]
+    assert _run_parallel(run, N_THREADS) == serial

@@ -266,7 +266,7 @@ if(WITH_DYLIB)
     endif()
 
     # Core llama.cpp shared libraries (available in release tarballs)
-    set(_DYLIB_NAMES llama ggml ggml-base mtmd)
+    set(_DYLIB_NAMES llama llama-common ggml ggml-base mtmd)
     # Optional core libraries (not always present in release tarballs or self-builds)
     set(_OPTIONAL_DYLIB_NAMES ggml-rpc)
     # On macOS, GGML auto-links Accelerate and emits libggml-blas regardless
@@ -409,8 +409,13 @@ else()
     static_lib(LIB_GGML_BASE "${LLAMACPP_LIB}" "ggml-base")
     static_lib(LIB_GGML_CPU "${LLAMACPP_LIB}" "ggml-cpu")
     static_lib(LIB_MTMD "${LLAMACPP_LIB}" "mtmd")
+    # chat templates for inferna.core
+    static_lib(LIB_LLAMA_COMMON "${LLAMACPP_LIB}" "llama-common")
+    static_lib(LIB_LLAMA_COMMON_BASE "${LLAMACPP_LIB}" "llama-common-base")
 
     list(APPEND STATIC_LIBS
+        "${LIB_LLAMA_COMMON}"
+        "${LIB_LLAMA_COMMON_BASE}"
         "${LIB_LLAMA}"
         "${LIB_GGML}"
         "${LIB_GGML_BASE}"
@@ -612,6 +617,10 @@ set(_NATIVE_SOURCES
     "${NATIVE_DIR}/llama/mtmd.cpp"
     "${NATIVE_DIR}/llama/enums.cpp"
     "${NATIVE_DIR}/llama/helpers/tts.cpp"
+    "${NATIVE_DIR}/core/core.cpp"
+    "${NATIVE_DIR}/core/chat.cpp"
+    "${NATIVE_DIR}/core/embedder.cpp"
+    "${NATIVE_DIR}/core/bind.cpp"
 )
 if(WITH_WHISPER)
     list(APPEND _NATIVE_SOURCES "${NATIVE_DIR}/whisper/whisper.cpp")
@@ -687,6 +696,7 @@ elseif(UNIX AND NOT APPLE)
     target_link_libraries(_native PRIVATE
         -Wl,--whole-archive ${_GGML_LIBS} -Wl,--no-whole-archive
         ${_NATIVE_HOST_LIBS}
+        ${LIB_LLAMA_COMMON} ${LIB_LLAMA_COMMON_BASE}
         ${LIB_LLAMA} ${LIB_MTMD} ${MTMD_EXTRA_LIBS}
         ${SYSTEM_LIBS}
     )

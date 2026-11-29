@@ -34,6 +34,8 @@
 #include "module.hpp"
 #include "common/backend_loader.hpp"
 #include "common/callback_slot.hpp"
+#include "core/chat_py.hpp"
+#include "core/core.hpp"
 
 #ifdef _WIN32
 #include <io.h>
@@ -865,47 +867,12 @@ static void init_tensor_cb(ggml_tensor* t, void* ud) {
     }
 }
 
-enum { SAMPLE_OK = 0, SAMPLE_NO_LOGITS = 1, SAMPLE_NONE_SELECTED = 2 };
-
-// Mirrors llama_sampler_sample() in llama-sampler.cpp, but returns an error
-// code at each of its GGML_ASSERTs instead of aborting the process.
+using inferna::core::SAMPLE_OK;
+using inferna::core::SAMPLE_NO_LOGITS;
+using inferna::core::SAMPLE_NONE_SELECTED;
 static int sampler_sample_checked(llama_sampler* smpl, llama_context* ctx, int32_t idx,
                                   std::vector<llama_token_data>& cur, llama_token& out) {
-    llama_token token = llama_get_sampled_token_ith(ctx, idx);
-    if (token != LLAMA_TOKEN_NULL) {
-        llama_sampler_accept(smpl, token);
-        out = token;
-        return SAMPLE_OK;
-    }
-    const float* probs = llama_get_sampled_probs_ith(ctx, idx);
-    const float* logits = llama_get_sampled_logits_ith(ctx, idx);
-    const llama_token* ids = llama_get_sampled_candidates_ith(ctx, idx);
-
-    if (probs) {
-        uint32_t n = llama_get_sampled_probs_count_ith(ctx, idx);
-        cur.resize(n);
-        for (uint32_t i = 0; i < n; ++i) cur[i] = llama_token_data{ids[i], logits[i], probs[i]};
-    } else if (logits) {
-        uint32_t n = llama_get_sampled_logits_count_ith(ctx, idx);
-        cur.resize(n);
-        for (uint32_t i = 0; i < n; ++i) cur[i] = llama_token_data{ids[i], logits[i], 0.0f};
-    } else {
-        logits = llama_get_logits_ith(ctx, idx);
-        if (!logits) return SAMPLE_NO_LOGITS;
-        int32_t n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(llama_get_model(ctx)));
-        cur.resize(n_vocab);
-        for (llama_token i = 0; i < n_vocab; ++i) cur[i] = llama_token_data{i, logits[i], 0.0f};
-    }
-
-    llama_token_data_array cur_p = {cur.data(), cur.size(), -1, false};
-    llama_sampler_apply(smpl, &cur_p);
-    // cur_p.data may now point at a sampler-owned buffer
-    if (cur_p.selected < 0 || cur_p.selected >= (int64_t) cur_p.size) return SAMPLE_NONE_SELECTED;
-
-    token = cur_p.data[cur_p.selected].id;
-    llama_sampler_accept(smpl, token);
-    out = token;
-    return SAMPLE_OK;
+    return inferna::core::sample_checked(smpl, ctx, idx, cur, out);
 }
 
 // -----------------------------------------------------------------------------
@@ -1713,7 +1680,7 @@ void inferna::init_llama(nb::module_& m) {
     // -------------------------------------------------------------------------
     // LlamaModel
     // -------------------------------------------------------------------------
-    nb::class_<LlamaModelW>(m, "LlamaModel",
+    auto llama_model_cls = nb::class_<LlamaModelW>(m, "LlamaModel",
         "A loaded llama.cpp model. Owns the underlying llama_model* and exposes "
         "architecture metadata (n_embd, n_layer, n_head, n_ctx_train, ...), the "
         "vocabulary, chat-template helpers, and LoRA adapter loading.")
@@ -1982,6 +1949,10 @@ void inferna::init_llama(nb::module_& m) {
         })
         .def_static("default_params", [](){ return new LlamaModelParamsW(); },
                     nb::rv_policy::take_ownership);
+    inferna::core::py::bind_chat_methods<LlamaModelW>(llama_model_cls, [](LlamaModelW& w) {
+        if (!w.ptr) throw std::runtime_error("LlamaModel has been freed");
+        return (const llama_model*) w.ptr;
+    });
 
     // -------------------------------------------------------------------------
     // LlamaBatch

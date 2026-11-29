@@ -363,6 +363,37 @@ class GenerationConfig:
             raise ValueError("Invalid GenerationConfig: " + "; ".join(errors))
 
 
+def _sampler_options(config: "GenerationConfig") -> Any:
+    """``config``'s sampling fields as a ``core.SamplerOptions``."""
+    from .core import SamplerOptions
+
+    o = SamplerOptions()
+    for name in (
+        "temperature",
+        "top_k",
+        "top_p",
+        "min_p",
+        "typical_p",
+        "typical_min_keep",
+        "repeat_penalty",
+        "frequency_penalty",
+        "presence_penalty",
+        "penalty_last_n",
+        "mirostat",
+        "mirostat_tau",
+        "mirostat_eta",
+        "xtc_probability",
+        "xtc_threshold",
+        "dynatemp_range",
+        "dynatemp_exponent",
+    ):
+        setattr(o, name, getattr(config, name))
+    o.seed = config.seed if config.seed >= 0 else LLAMA_DEFAULT_SEED  # -1: random, as LLAMA_DEFAULT_SEED
+    if config.logit_bias:
+        o.logit_bias = [(int(t), float(b)) for t, b in config.logit_bias.items()]
+    return o
+
+
 @dataclass
 class GenerationStats:
     """Statistics from a generation run."""

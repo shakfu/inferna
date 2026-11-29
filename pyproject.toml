@@ -78,7 +78,6 @@ sdist.exclude = [
 [tool.ruff]
 target-version = "py312"
 line-length = 120
-extend-exclude = ["src/inferna/_vendor"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W"]
@@ -102,8 +101,6 @@ ignore = [
 python_version = "3.12"
 strict = true
 ignore_missing_imports = true
-# Vendored libraries (jinja2, markupsafe) are not project code.
-exclude = ["src/inferna/_vendor/"]
 # check_untyped_defs = false
 
 # requests is optional (LlamaServer readiness checks) and ships no stubs.

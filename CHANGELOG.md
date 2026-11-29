@@ -22,9 +22,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ## [Unreleased]
 
-Phases 1 to 4 of [docs/dev/inferna-restructured.md](docs/dev/inferna-restructured.md). Ports the binding, CLI, build and download fixes of cyllama `1.0.0a1` (section 9). Removes the agent, RAG, integration and server layers (section 8); they remain in [cyllama](https://github.com/shakfu/cyllama). Links the three bindings into one extension (section 5.1). Supports free-threaded CPython (section 7).
+Phases 1 to 4 and steps 5a to 5c of [docs/dev/inferna-restructured.md](docs/dev/inferna-restructured.md). Ports the binding, CLI, build and download fixes of cyllama `1.0.0a1` (section 9). Removes the agent, RAG, integration and server layers (section 8); they remain in [cyllama](https://github.com/shakfu/cyllama). Links the three bindings into one extension (section 5.1). Supports free-threaded CPython (section 7).
 
 ### Added
+
+- **`inferna.core`: `Model` and `Session` in C++.** `Session.generate` runs the whole loop without the GIL: prompt-cache reuse, chunked prefill, sampling, stop strings, UTF-8-complete pieces and logprobs. It takes the GIL only to call `on_token`. A `Model` is shared by any number of `Session`s on any threads. `finish_reason` is `stop`, `length` or `cancelled`. `LLM` reports `stop` for every reason, and its prompt cache fails on recurrent models, which `Session` resets instead. `LLM` moves onto `Session` in step 5e.
+
+  ```python
+  from inferna import core
+  model = core.Model("model.gguf")
+  r = core.Session(model, n_ctx=4096).generate("Hello", max_tokens=64, on_token=print)
+  r.text, r.finish_reason
+  ```
+
+- **`Session.stream` and `AsyncSession`.** `stream` runs `generate` on a C++ worker thread and returns a `TokenStream` of pieces. Closing it, leaving a `with` block or dropping it cancels generation and joins the worker before the `Session` is usable again. `AsyncLLM.stream` instead abandons its producer thread when the consumer stops, which keeps generating in the background. `AsyncSession` awaits each piece in the default executor. It raises "in use" on a concurrent call, as `Session` does, rather than queueing on a lock: a queued stream would hold the `Session` until its async generator is finalized.
+
+- **Chat templates render with llama.cpp's `common` library, the renderer `llama-server` uses.** It replaces the vendored jinja2 and markupsafe, which are removed. `LlamaModel` and `core.Model` gain `apply_chat_template` and `tts_prompt`, and `inferna.core` gains `render_template` and `TemplateError`. `LLM`, `Chat`, TTS and decision models use them. Each template compiles once. Visible changes:
+  - The template's leading BOS is dropped, because tokenizing adds one. Llama 3 chat prompts were decoded with two BOS tokens.
+  - `enable_thinking` defaults to true, as in `llama-server`. Before, the variable was unset, so each template chose: Qwen3 thought, Gemma 4 did not. Pass `enable_thinking=False` to turn it off.
+  - LFM2.5's template, which jinja2 could not parse, renders. `tts_prompt` defines `tts_norm_scan` and `tts_norm_sub` for "tts" templates; the jinja2 path did not.
+
+  The static build links `libllama-common.a`; dynamic builds link the `libllama-common` shipped in llama.cpp releases.
 
 - **Free-threaded CPython 3.13t and 3.14t.** The extension declares `Py_MOD_GIL_NOT_USED`, so importing inferna keeps the GIL disabled, and the CPU release builds `cp313t` and `cp314t` wheels. Contexts on one `LlamaModel` decode in parallel on separate threads. GPU wheels stay GIL-only until each backend passes `tests/ft/`. `make test-ft` runs the suite on 3.14t.
 

@@ -1,25 +1,15 @@
-"""Embedder class for generating text embeddings using llama.cpp."""
+"""Embedder: text embeddings over :class:`inferna.core.Embedder`, with an optional LRU cache."""
 
 from __future__ import annotations
 
-import math
 import threading
 from collections import OrderedDict
 from enum import IntEnum
 from dataclasses import dataclass
 from typing import Any, Iterator, NamedTuple
 
-from .utils.platform import resolve_n_threads
-
-from .llama.llama_cpp import (
-    LlamaBatch,
-    LlamaContext,
-    LlamaContextParams,
-    LlamaModel,
-    LlamaModelParams,
-    disable_logging,
-    ggml_backend_load_all,
-)
+from . import core
+from .llama.llama_cpp import disable_logging
 
 
 @dataclass
@@ -201,56 +191,22 @@ class Embedder:
                 f"Invalid pooling type: {pooling!r}. Must be a PoolingType or one of: {list(pooling_map.keys())}"
             )
 
-        # Load backends. Required before any LlamaModel: the published wheels build
-        # ggml with backend-dl, so CUDA/Vulkan/... live in separate shared objects
-        # that nothing has opened yet, and llama.cpp reports the miss as a failure
-        # to load the *model* ("no backends are loaded"). A source build links them
-        # statically and works without this, which is why it survived so long.
-        # `LLM.__init__` does the same; the call is idempotent.
-        ggml_backend_load_all()
-
-        # Load model
-        model_params = LlamaModelParams()
-        model_params.n_gpu_layers = n_gpu_layers
-        model_params.use_mmap = True
-        self._model = LlamaModel(model_path, model_params)
-
-        # Create context with embedding settings
-        # Note: We always use pooling_type=NONE (0) and do pooling manually
-        # because llama.cpp's internal pooling doesn't always work correctly
-        # with generative models being used for embeddings.
-        # TODO(pooling): Re-evaluate periodically -- llama.cpp pooling has improved
-        # in recent releases.  If llama_context returns correct pooled embeddings
-        # for both dedicated embedding models AND generative models, the manual
-        # _mean_pool_manual / _get_sequence_embedding fallback can be removed.
-        ctx_params = LlamaContextParams()
-        ctx_params.n_ctx = n_ctx
-        ctx_params.n_batch = n_batch
-        ctx_params.pooling_type = 0  # NONE - we'll pool manually
-        ctx_params.n_threads = ctx_params.n_threads_batch = resolve_n_threads()
-        self._ctx = LlamaContext(self._model, ctx_params)
-        # Enable embedding mode on the context
-        self._ctx.set_embeddings_mode(True)
-
-        # Cache embedding dimension and vocab
-        self._n_embd = self._model.n_embd_out
-        self._vocab = self._model.get_vocab()
+        # NONE pools by mean, as before
+        pooling_name = {PoolingType.NONE: "mean", PoolingType.MEAN: "mean", PoolingType.CLS: "cls"}.get(
+            self._pooling_type, "last"
+        )
+        self._model = core.Model(model_path, n_gpu_layers=n_gpu_layers)
+        self._emb = core.Embedder(self._model, n_ctx=n_ctx, n_batch=n_batch, pooling=pooling_name, normalize=normalize)
+        self._n_embd = self._emb.n_embd
 
         # Initialize embedding cache if requested
         self._cache: _LRUCache | None = None
         if cache_size > 0:
             self._cache = _LRUCache(cache_size, max_memory_bytes=cache_max_memory_bytes)
 
-        # Concurrent-use guard for the underlying llama.cpp context.
-        # Mirrors the LLM guard (see src/inferna/api.py and
-        # docs/dev/runtime-guard.md): llama_context is not thread-safe
-        # and the embedding code path releases the GIL inside _ctx.decode()
-        # just like generation does, so two threads sharing one Embedder
-        # can race inside C++ code and corrupt KV cache or embedder
-        # state. The lock is acquired non-blockingly around each native-
-        # touching public method; legitimate sequential ownership transfer
-        # between threads (asyncio.to_thread, ThreadPoolExecutor) keeps
-        # working since the guard catches contention, not thread identity.
+        # Concurrent-use guard, which also covers the cache. Non-blocking: it
+        # catches contention, so sequential hand-off between threads works.
+        # See docs/dev/runtime-guard.md.
         self._busy_lock = threading.Lock()
         self._closed = False
 
@@ -375,7 +331,7 @@ class Embedder:
             self._busy_lock.release()
 
     def embed_batch(self, texts: list[str]) -> list[list[float]]:
-        """Embed multiple texts efficiently.
+        """Embed multiple texts, several per decode.
 
         Args:
             texts: List of texts to embed
@@ -383,14 +339,24 @@ class Embedder:
         Returns:
             List of embedding vectors
         """
-        # No busy-lock acquire here: embed_batch is a thin wrapper that
-        # delegates to embed(), which holds the lock per item. Acquiring
-        # twice would deadlock since the lock is non-reentrant. Note that
-        # this means a parallel embed_batch from another thread will see
-        # interleaved per-item locking, not exclusive batch ownership —
-        # which is correct (each embed() call is self-contained) and
-        # mirrors how LLM.chat() delegates to LLM.__call__.
-        return [self.embed(text) for text in texts]
+        self._try_acquire_busy()
+        try:
+            out: list[list[float] | None] = [None] * len(texts)
+            todo = []
+            for i, text in enumerate(texts):
+                hit = self._cache.get(text) if self._cache is not None else None
+                if hit is not None:
+                    out[i] = list(hit)
+                else:
+                    todo.append(i)
+            if todo:
+                for i, vec in zip(todo, self._emb.embed([texts[i] for i in todo])):
+                    out[i] = vec
+                    if self._cache is not None:
+                        self._cache.put(texts[i], tuple(vec))
+            return [v for v in out if v is not None]
+        finally:
+            self._busy_lock.release()
 
     def embed_documents(
         self,
@@ -406,13 +372,12 @@ class Embedder:
         Returns:
             List of embedding vectors
         """
-        # No busy-lock acquire here — delegates to embed() per document.
-        embeddings = []
+        embeddings: list[list[float]] = []
         total = len(documents)
-        for i, doc in enumerate(documents):
-            embeddings.append(self.embed(doc))
-            if show_progress and (i + 1) % 10 == 0:
-                print(f"Embedded {i + 1}/{total} documents")
+        for start in range(0, total, 10):
+            embeddings.extend(self.embed_batch(documents[start : start + 10]))
+            if show_progress and len(embeddings) % 10 == 0:
+                print(f"Embedded {len(embeddings)}/{total} documents")
         return embeddings
 
     def embed_iter(self, texts: list[str]) -> Iterator[list[float]]:
@@ -427,113 +392,12 @@ class Embedder:
         Yields:
             Embedding vectors one at a time
         """
-        # No busy-lock acquire here — delegates to embed() per text.
         for text in texts:
             yield self.embed(text)
 
     def _embed_single(self, text: str) -> EmbeddingResult:
-        """Generate embedding for a single text.
-
-        Args:
-            text: Text to embed
-
-        Returns:
-            EmbeddingResult with embedding vector
-        """
-        # Tokenize
-        tokens = self._vocab.tokenize(text, add_special=True, parse_special=False)
-        n_tokens = len(tokens)
-
-        # Truncate if needed
-        if n_tokens > self.n_ctx:
-            tokens = tokens[: self.n_ctx]
-            n_tokens = self.n_ctx
-
-        # Clear context for new embedding
-        self._ctx.kv_cache_clear()
-
-        # Create batch - mark all tokens for output to enable pooling
-        batch = LlamaBatch(n_tokens=n_tokens, embd=0, n_seq_max=1)
-        for i, token in enumerate(tokens):
-            # For embedding models, we need to mark all tokens for output
-            # so that pooling can be computed correctly
-            batch.add(token, i, [0], True)
-
-        # Decode batch to compute embeddings
-        self._ctx.decode(batch)
-
-        # Every token is an output row; get_embeddings() returns only the first.
-        raw_embeddings = []
-        for i in range(n_tokens):
-            raw_embeddings.extend(self._ctx.get_embeddings_ith(i))
-
-        # Apply pooling strategy
-        if self._pooling_type == PoolingType.MEAN:
-            embedding = self._mean_pool_manual(raw_embeddings, n_tokens)
-        elif self._pooling_type == PoolingType.CLS:
-            # CLS pooling - use first token's embedding
-            embedding = list(raw_embeddings[: self._n_embd])
-        elif self._pooling_type == PoolingType.LAST:
-            # Last token pooling
-            offset = (n_tokens - 1) * self._n_embd
-            embedding = list(raw_embeddings[offset : offset + self._n_embd])
-        else:
-            # NONE - still use mean as a reasonable default
-            embedding = self._mean_pool_manual(raw_embeddings, n_tokens)
-
-        # Normalize if requested
-        if self._normalize:
-            embedding = self._l2_normalize(embedding)
-
-        return EmbeddingResult(
-            embedding=embedding,
-            text=text,
-            token_count=n_tokens,
-        )
-
-    def _mean_pool_manual(self, raw_embeddings: list[float], n_tokens: int) -> list[float]:
-        """Compute mean pooling over token embeddings.
-
-        Args:
-            raw_embeddings: Flat list of embeddings (n_tokens * n_embd)
-            n_tokens: Number of tokens
-
-        Returns:
-            Mean-pooled embedding vector
-        """
-        n_embd = self._n_embd
-        if len(raw_embeddings) != n_tokens * n_embd:
-            # Handle case where not all embeddings are present
-            n_tokens = len(raw_embeddings) // n_embd
-
-        result = [0.0] * n_embd
-        if n_tokens == 0:
-            return result
-
-        for t in range(n_tokens):
-            offset = t * n_embd
-            for i in range(n_embd):
-                result[i] += raw_embeddings[offset + i]
-
-        # Divide by number of tokens
-        for i in range(n_embd):
-            result[i] /= n_tokens
-
-        return result
-
-    def _l2_normalize(self, embedding: list[float]) -> list[float]:
-        """L2 normalize an embedding vector.
-
-        Args:
-            embedding: Input vector
-
-        Returns:
-            Normalized vector with unit L2 norm
-        """
-        norm = math.sqrt(sum(x * x for x in embedding))
-        if norm > 0:
-            return [x / norm for x in embedding]
-        return embedding
+        [(embedding, n_tokens)] = self._emb.embed([text], return_counts=True)
+        return EmbeddingResult(embedding=embedding, text=text, token_count=n_tokens)
 
     def close(self) -> None:
         """Release the native context and model. Idempotent.
@@ -548,10 +412,8 @@ class Embedder:
             self._closed = True
             if self._cache is not None:
                 self._cache.clear()
-            # The context borrows the model; free it first. The vocab view
-            # also holds a model reference, so drop all three.
-            self._ctx.close()
-            del self._ctx, self._vocab, self._model
+            self._emb.close()
+            del self._emb, self._model
 
     def __enter__(self) -> "Embedder":
         return self

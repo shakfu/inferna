@@ -24,28 +24,14 @@ Example:
 from typing import Any, List, Optional
 from dataclasses import dataclass
 import logging
-import time
 
 logger = logging.getLogger(__name__)
 
-from .defaults import DEFAULT_N_GPU_LAYERS, DEFAULT_MIROSTAT_M, LLAMA_DEFAULT_SEED
+from . import core
+from .defaults import DEFAULT_N_GPU_LAYERS
 from .utils.platform import resolve_n_threads
-
-from .llama.llama_cpp import (
-    LlamaModel,
-    LlamaContext,
-    LlamaModelParams,
-    LlamaContextParams,
-    LlamaSampler,
-    LlamaSamplerChainParams,
-    LlamaBatch,
-    ggml_backend_load_all,
-    disable_logging,
-    get_pooled_batch,
-    return_batch_to_pool,
-)
-from .llama.token_decoder import TokenDecoder
-from .api import GenerationConfig, Response, GenerationStats
+from .llama.llama_cpp import disable_logging
+from .api import GenerationConfig, Response, GenerationStats, _sampler_options
 
 
 @dataclass
@@ -107,14 +93,12 @@ class BatchGenerator:
 
         Args:
             model_path: Path to GGUF model file
-            batch_size: Maximum batch size for processing
-            n_ctx: Context window size
+            batch_size: Maximum tokens per decode (n_batch)
+            n_ctx: Context window size, shared by all sequences
             n_gpu_layers: Number of layers to offload to GPU
             n_seq_max: Maximum number of parallel sequences (default: 8)
             verbose: Print detailed information
-            use_pooling: Enable batch memory pooling for reduced allocation overhead.
-                This can improve performance in high-throughput scenarios by reusing
-                batch memory instead of allocating/deallocating for each generation.
+            use_pooling: Ignored; kept for compatibility. inferna.core manages its own batch.
         """
         self.model_path = model_path
         self.batch_size = batch_size
@@ -123,31 +107,22 @@ class BatchGenerator:
         self.verbose = verbose
         self.use_pooling = use_pooling
 
-        # Disable llama.cpp logging unless verbose mode is enabled
         if not verbose:
             disable_logging()
-
-        # Load backends
-        ggml_backend_load_all()
-
-        # Initialize model
-        model_params = LlamaModelParams()
-        model_params.n_gpu_layers = n_gpu_layers
 
         if self.verbose:
             print(f"Loading model: {model_path}")
 
-        self.model = LlamaModel(model_path, model_params)
-        self.vocab = self.model.get_vocab()
-
-        # Initialize context
-        ctx_params = LlamaContextParams()
-        ctx_params.n_ctx = n_ctx
-        ctx_params.n_batch = batch_size
-        ctx_params.n_seq_max = n_seq_max  # Support parallel sequences
-        ctx_params.n_threads = ctx_params.n_threads_batch = resolve_n_threads()
-
-        self.ctx = LlamaContext(self.model, ctx_params)
+        self.model: Optional[core.Model] = core.Model(model_path, n_gpu_layers=n_gpu_layers)
+        threads = resolve_n_threads()
+        self.session: Optional[core.Session] = core.Session(
+            self.model,
+            n_ctx=n_ctx,
+            n_batch=batch_size,
+            n_seq_max=n_seq_max,
+            n_threads=threads,
+            n_threads_batch=threads,
+        )
         self._closed = False
 
         if self.verbose:
@@ -167,17 +142,10 @@ class BatchGenerator:
 
         self._closed = True
 
-        # Release context first (depends on model)
-        if hasattr(self, "ctx") and self.ctx is not None:
-            self.ctx = None
-
-        # Release model
-        if hasattr(self, "model") and self.model is not None:
-            self.model = None
-
-        # Clear vocab reference
-        if hasattr(self, "vocab"):
-            self.vocab = None
+        if getattr(self, "session", None) is not None:
+            self.session.close()  # type: ignore[union-attr]
+        self.session = None
+        self.model = None
 
         if self.verbose:
             print("BatchGenerator resources released")
@@ -265,183 +233,36 @@ class BatchGenerator:
             )
 
         config = config or GenerationConfig()
-        start_time = time.time()
+        assert self.session is not None
+        results = self.session.generate_batch(
+            prompts,
+            _sampler_options(config),
+            max_tokens=config.max_tokens,
+            stop=list(config.stop_sequences),
+            add_special=config.add_bos,
+            parse_special=config.parse_special,
+        )
 
-        # Tokenize all prompts
-        tokenized_prompts = []
-        for prompt in prompts:
-            tokens = self.vocab.tokenize(prompt, add_special=config.add_bos, parse_special=config.parse_special)
-            tokenized_prompts.append(tokens)
-
-        if self.verbose:
-            print(f"Processing {len(prompts)} prompts")
-            for i, tokens in enumerate(tokenized_prompts):
-                print(f"  Prompt {i}: {len(tokens)} tokens")
-
-        # Create sampler
-        sampler_params = LlamaSamplerChainParams()
-        sampler = LlamaSampler(sampler_params)
-        sampler.add_suppress_tokens(self.vocab)
-
-        if config.logit_bias:
-            sampler.add_logit_bias(
-                self.vocab.n_vocab,
-                [(int(tok), float(bias)) for tok, bias in config.logit_bias.items()],
-            )
-
-        # penalty_last_n = -1 means "scan the whole context", but
-        # llama_sampler_init_penalties clamps a negative window to 0, its
-        # *disabled* value. Resolve it against the context size here; see the
-        # same resolution in LLM._ensure_sampler.
-        if (
-            config.repeat_penalty != 1.0 or config.frequency_penalty != 0.0 or config.presence_penalty != 0.0
-        ) and config.penalty_last_n != 0:
-            sampler.add_penalties(
-                self.vocab.n_vocab,
-                self.n_ctx if config.penalty_last_n < 0 else config.penalty_last_n,
-                config.repeat_penalty,
-                config.frequency_penalty,
-                config.presence_penalty,
-            )
-
-        seed = config.seed if config.seed != -1 else int(time.time())
-
-        if config.temperature == 0.0:
-            sampler.add_greedy()
-        elif config.mirostat != 0:
-            sampler.add_temp(config.temperature)
-            mirostat_seed = seed if seed != LLAMA_DEFAULT_SEED else LLAMA_DEFAULT_SEED
-            if config.mirostat == 1:
-                sampler.add_mirostat(
-                    self.vocab.n_vocab,
-                    mirostat_seed,
-                    config.mirostat_tau,
-                    config.mirostat_eta,
-                    DEFAULT_MIROSTAT_M,
-                )
-            else:
-                sampler.add_mirostat_v2(
-                    mirostat_seed,
-                    config.mirostat_tau,
-                    config.mirostat_eta,
-                )
-        else:
-            sampler.add_min_p(config.min_p, 1)
-            sampler.add_top_k(config.top_k)
-            if config.typical_p < 1.0:
-                sampler.add_typical(config.typical_p, config.typical_min_keep)
-            sampler.add_top_p(config.top_p, 1)
-            if config.xtc_probability > 0.0:
-                sampler.add_xtc(
-                    config.xtc_probability,
-                    config.xtc_threshold,
-                    1,
-                    seed,
-                )
-            if config.dynatemp_range > 0.0:
-                sampler.add_temp_ext(
-                    config.temperature,
-                    config.dynatemp_range,
-                    config.dynatemp_exponent,
-                )
-            else:
-                sampler.add_temp(config.temperature)
-            sampler.add_dist(seed)
-
-        # Process prompts in batch (use pooling if enabled)
-        if self.use_pooling:
-            batch = get_pooled_batch(n_tokens=self.batch_size, embd=0, n_seq_max=self.n_seq_max)
-        else:
-            batch = LlamaBatch(n_tokens=self.batch_size, embd=0, n_seq_max=self.n_seq_max)
-        responses = [""] * len(prompts)
-        active_sequences = set(range(len(prompts)))
-        seq_positions = {i: 0 for i in range(len(prompts))}
-        # One decoder per sequence: a character split across tokens is held
-        # until the next token completes it.
-        utf8_decoders = [TokenDecoder(self.vocab) for _ in prompts]
-
-        # Add all prompt tokens to batch, tracking batch index for each sequence's logits
-        seq_logits_idx = {}
-        batch_idx = 0
-        for seq_id, tokens in enumerate(tokenized_prompts):
-            for i, token in enumerate(tokens):
-                is_last = i == len(tokens) - 1
-                batch.add(token, i, [seq_id], is_last)  # Use add() with positional args
-                if is_last:
-                    # Remember the batch index where this sequence's logits will be
-                    seq_logits_idx[seq_id] = batch_idx
-                batch_idx += 1
-            seq_positions[seq_id] = len(tokens)
-
-        # Decode initial batch
-        self.ctx.decode(batch)
-
-        # Generate tokens for each sequence
-        for _ in range(config.max_tokens):
-            if not active_sequences:
-                break
-
-            batch.clear()
-
-            # Sample next token for each active sequence using previous logits
-            batch_idx = 0
-            for seq_id in list(active_sequences):
-                # Sample token using the batch index from last decode
-                logits_idx = seq_logits_idx[seq_id]
-                new_token = sampler.sample(self.ctx, logits_idx)
-
-                # Check for end of generation
-                if self.vocab.is_eog(new_token):
-                    active_sequences.remove(seq_id)
-                    continue
-
-                responses[seq_id] += utf8_decoders[seq_id].decode(new_token)
-
-                # Add to batch for next iteration and remember new logits index
-                batch.add(new_token, seq_positions[seq_id], [seq_id], True)
-                seq_logits_idx[seq_id] = batch_idx
-                batch_idx += 1
-                seq_positions[seq_id] += 1
-
-            # Decode batch if not empty
-            if batch.n_tokens > 0:
-                self.ctx.decode(batch)
-
-        # Flush any bytes still buffered in each per-sequence decoder.
-        for seq_id, decoder in enumerate(utf8_decoders):
-            tail = decoder.flush()
-            if tail:
-                responses[seq_id] += tail
-
-        # Return batch to pool if pooling is enabled
-        if self.use_pooling:
-            return_batch_to_pool(batch)
-
-        end_time = time.time()
-        total_time = end_time - start_time
-
-        # Wrap responses in Response objects with stats
-        result_responses = []
-        for i, (text, prompt_tokens) in enumerate(zip(responses, tokenized_prompts)):
-            # Approximate token count for response
-            response_tokens = self.vocab.tokenize(text, add_special=False, parse_special=False)
-            n_generated = len(response_tokens)
-
+        responses = []
+        for r in results:
+            prompt_time = r.prompt_ms / 1000.0
+            generation_time = r.generate_ms / 1000.0
             stats = GenerationStats(
-                prompt_tokens=len(prompt_tokens),
-                generated_tokens=n_generated,
-                total_time=total_time / len(prompts),  # Approximate per-prompt time
-                tokens_per_second=n_generated / (total_time / len(prompts)) if total_time > 0 else 0.0,
+                prompt_tokens=r.n_prompt,
+                generated_tokens=len(r.tokens),
+                total_time=prompt_time + generation_time,
+                tokens_per_second=len(r.tokens) / generation_time if generation_time > 0 else 0.0,
+                prompt_time=prompt_time,
+                generation_time=generation_time,
             )
-
-            result_responses.append(Response(text=text, stats=stats, finish_reason="stop", model=self.model_path))
+            responses.append(Response(text=r.text, stats=stats, finish_reason=r.finish_reason, model=self.model_path))
 
         if self.verbose:
             print(f"Generated {len(prompts)} responses")
-            for i, response in enumerate(result_responses):
+            for i, response in enumerate(responses):
                 print(f"  Response {i}: {len(response.text)} characters")
 
-        return result_responses
+        return responses
 
     def generate_batch_detailed(
         self, requests: List[BatchRequest], config: Optional[GenerationConfig] = None

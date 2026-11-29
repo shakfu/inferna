@@ -1531,10 +1531,8 @@ class LlamaCppBuilder(GgmlBuilder):
     # llama.cpp installs ggml as a split build: the unified `ggml` plus
     # the `ggml-base` / `ggml-cpu` partials.
     base_libs: list[str] = ["ggml", "ggml-base", "ggml-cpu"]
-    # `llama-common` was previously listed but CMake never linked the
-    # corresponding `LIB_LLAMA_COMMON` archive, and grep finds no
-    # `common_*` symbols referenced from the wrapper sources. Dropped.
-    extra_libs: list[str] = ["llama", "mtmd"]
+    # llama-common: chat templates (common/chat.cpp and its jinja engine) for inferna.core.
+    extra_libs: list[str] = ["llama", "llama-common", "mtmd"]
     license_files: list[str] = [
         "LICENSE",
         # nlohmann/json; it is compiled into stable-diffusion.cpp, whose copy has no license file.
@@ -1644,9 +1642,9 @@ class LlamaCppBuilder(GgmlBuilder):
             **extra,
             **backend_options,
         )
-        # Build specific targets to avoid httplib-dependent tools like llama-run
-        # llama-common is not built: nothing links it, and it pulls in cpp-httplib.
-        self.cmake_build_targets(build_dir=self.build_dir, targets=["llama", "mtmd"], release=True)
+        # Build specific targets to avoid httplib-dependent tools like llama-run.
+        # llama-common links cpp-httplib privately; the extension pulls no object that needs it.
+        self.cmake_build_targets(build_dir=self.build_dir, targets=["llama", "llama-common", "mtmd"], release=True)
 
         # Manually copy required libraries instead of cmake install (which tries to install all components)
         self.lib.mkdir(parents=True, exist_ok=True)
@@ -1660,6 +1658,8 @@ class LlamaCppBuilder(GgmlBuilder):
         self.copy_lib(self.build_dir, "ggml/src", "ggml-base", self.lib)
         self.copy_lib(self.build_dir, "ggml/src", "ggml-cpu", self.lib)
         self.copy_lib(self.build_dir, "tools/mtmd", "mtmd", self.lib)
+        self.copy_lib(self.build_dir, "common", "llama-common", self.lib)
+        self.copy_lib(self.build_dir, "common", "llama-common-base", self.lib)
 
         # Copy backend-specific libraries
         self.copy_backend_libs()
