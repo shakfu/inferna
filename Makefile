@@ -203,12 +203,13 @@ leaks: $(MODEL)
 
 lint:
 	@uv run ruff check --fix src/ tests/ scripts/
+	@uv run ruff format --check src/ tests/ scripts/
 
 format:
 	@uv run ruff format src/ tests/ scripts/
 
 typecheck:
-	@uv run mypy src/ scripts/ --follow-imports=skip
+	@uv run mypy src/ scripts/
 
 qa: lint typecheck format
 

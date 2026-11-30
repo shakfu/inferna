@@ -117,6 +117,7 @@ UPSTREAM = REFERENCE["laya"]
 # token counts and choices match exactly. The parity test is the exact check.
 TOL = 0.05
 
+
 def _load(dtype):
     cy.llama_backend_init()
     return DecisionModel(str(MODELS_DIR / MODEL_FILES[dtype]))
@@ -162,7 +163,9 @@ def _tiny_model(decision_type=None):
     metadata = tiny_metadata()
     if decision_type is not None:
         metadata.set_val_str("llama.decision.type", decision_type)
-    return cy.LlamaModel.from_metadata(metadata, lambda name, shape: array.array("f", bytes(4 * math.prod(shape))), verbose=False)
+    return cy.LlamaModel.from_metadata(
+        metadata, lambda name, shape: array.array("f", bytes(4 * math.prod(shape))), verbose=False
+    )
 
 
 class TestDecisionType:

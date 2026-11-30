@@ -548,7 +548,6 @@ class TestMtmdIntegration:
             ctx.tokenize(text, [bitmap])
 
 
-
 VLM_PATH = GEMMA4_MODEL
 VLM_MMPROJ = GEMMA4_MMPROJ
 DICE = Path(__file__).parent / "media" / "dice.jpg"
@@ -588,7 +587,16 @@ def test_media_marker_and_model_can_chat():
     assert default.media_marker == get_default_media_marker()
     assert default.model_can_chat(ctx)  # has a chat template and no audio generator
     caps = default.capabilities
-    assert set(caps) == {"chat", "vision", "audio", "video", "audio_stream", "text_gen", "audio_gen", "audio_gen_spk_ref"}
+    assert set(caps) == {
+        "chat",
+        "vision",
+        "audio",
+        "video",
+        "audio_stream",
+        "text_gen",
+        "audio_gen",
+        "audio_gen_spk_ref",
+    }
     assert all(type(v) is bool for v in caps.values())
     assert caps["chat"] and caps["vision"] and caps["text_gen"] and not caps["audio_gen"]
     assert caps["audio"] == default.supports_audio
@@ -597,8 +605,6 @@ def test_media_marker_and_model_can_chat():
     assert custom.media_marker == "<pic>"
     del custom, default, ctx, model
     gc.collect()
-
-
 
 
 TTS_PATH = Path("models/Qwen3-TTS-12Hz-1.7B-Base-Q8_0.gguf")

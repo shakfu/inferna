@@ -1,7 +1,7 @@
 name: ci-pr
 
-# Slim PR-only CI: build a single Python (cp312, Linux x86_64 CPU) and run
-# a fast pytest subset. Catches the common breakage class — wrapper or
+# Slim PR-only CI: build cp312 and cp314t (Linux x86_64 CPU) and run a
+# fast pytest subset on each. Catches the common breakage class — wrapper or
 # Python regressions that the full cibw matrix would also catch but at
 # 30+ runner-minutes per platform. The full matrix remains
 # workflow_dispatch-only (build-cibw-abi3.yml).
@@ -99,3 +99,67 @@ jobs:
             tests/test_params.py \
             tests/test_model.py \
             tests/test_llama_cpp_surface.py
+
+  # Free-threaded build: tests/ft runs parallel contexts, sessions and
+  # embedders on one model, and fails if importing inferna re-enables the GIL.
+  free_threaded:
+    name: PR free-threading (linux-cp314t-cpu)
+    runs-on: ubuntu-24.04
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14t"
+
+      - name: Check the interpreter is free-threaded
+        run: python -c "import sysconfig; assert sysconfig.get_config_var('Py_GIL_DISABLED'), 'not a free-threaded build'"
+
+      - name: Cache thirdparty deps
+        id: cache-deps
+        uses: actions/cache@v5
+        with:
+          path: thirdparty/
+          # same key as build_and_test: the deps do not depend on the Python ABI
+          key: deps-cipr-${{ hashFiles('scripts/manage.py', 'scripts/versions.toml', 'scripts/patches/*.patch', 'scripts/cmake/*.cmake', 'pyproject.toml') }}
+
+      - name: Build third-party deps (CPU only)
+        if: steps.cache-deps.outputs.cache-hit != 'true'
+        env:
+          GGML_METAL: "0"
+          GGML_NATIVE: "0"
+        run: python scripts/manage.py build --all --deps-only --no-sd-examples
+
+      - name: Install build dependencies
+        run: pip install scikit-build-core nanobind cmake ninja
+
+      - name: Install inferna (PEP 517, no isolation so deps are visible)
+        env:
+          GGML_METAL: "0"
+          GGML_NATIVE: "0"
+        run: pip install . --no-build-isolation -v
+
+      - name: Cache test model
+        id: cache-model
+        uses: actions/cache@v5
+        with:
+          path: models/Llama-3.2-1B-Instruct-Q8_0.gguf
+          key: test-model-llama-3.2-1b-q8
+
+      - name: Download test model
+        if: steps.cache-model.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p models
+          curl -fsSL --retry 3 --retry-all-errors https://huggingface.co/unsloth/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q8_0.gguf \
+            -o models/Llama-3.2-1B-Instruct-Q8_0.gguf
+
+      - name: Run tests/ft and the core subset
+        run: |
+          pip install pytest pytest-asyncio
+          pytest -x -q --no-header -rs \
+            -o pythonpath=tests \
+            tests/ft \
+            tests/test_core.py \
+            tests/test_core_stream.py \
+            tests/test_core_batch.py

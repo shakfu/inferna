@@ -1669,7 +1669,9 @@ def _imatrix_bytes(entries, n_entries=None):
 
     out = struct.pack("<i", len(entries) if n_entries is None else n_entries)
     for name, name_len, nval, values in entries:
-        out += struct.pack("<i", name_len) + name + struct.pack("<ii", 1, nval) + struct.pack(f"<{len(values)}f", *values)
+        out += (
+            struct.pack("<i", name_len) + name + struct.pack("<ii", 1, nval) + struct.pack(f"<{len(values)}f", *values)
+        )
     return out + struct.pack("<i", 1)
 
 

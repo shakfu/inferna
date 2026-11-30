@@ -2832,7 +2832,7 @@ class Application(ShellCmd, metaclass=MetaCommander):
             os.environ["GGML_CPU_ALL_VARIANTS"] = "1"
 
         # Map builder classes to their version arguments
-        builder_versions = {
+        builder_versions: dict[type[Builder], str] = {
             LlamaCppBuilder: args.llama_version,
             WhisperCppBuilder: args.whisper_version,
             StableDiffusionCppBuilder: args.sd_version,

@@ -135,8 +135,8 @@ jobs:
           path: ./wheelhouse/*.whl
 
   # Free-threaded wheels. The stable ABI excludes free-threaded CPython
-  # (until abi3t), so each version gets its own wheel. The pyproject
-  # test-command runs tests/ft, which asserts the GIL stays disabled.
+  # (until abi3t), so each version gets its own wheel. cibuildwheel's
+  # test-command has no model, so ft_smoke_test runs tests/ft on them.
   build_ft_wheels:
     name: Build free-threaded wheels for ${{ matrix.os }}
     runs-on: ${{ matrix.runs-on }}
@@ -374,6 +374,76 @@ jobs:
           print('Inference smoke test passed')
           "
 
+  # Run tests/ft on each free-threaded wheel with the test model: parallel
+  # contexts, sessions and embedders on one model, and no GIL after import.
+  ft_smoke_test:
+    name: tests/ft py${{ matrix.python }} on ${{ matrix.os }}
+    needs: build_ft_wheels
+    runs-on: ${{ matrix.runs-on }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [linux-intel, macos-arm, windows-intel]
+        python: ["3.13t", "3.14t"]
+        include:
+          - os: linux-intel
+            runs-on: ubuntu-24.04
+          - os: macos-arm
+            runs-on: macos-latest
+          - os: windows-intel
+            runs-on: windows-latest
+
+    steps:
+      # tests/ only; the installed wheel is what is tested
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: tests
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Download free-threaded wheel artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: ft-wheels-${{ matrix.os }}
+          path: wheels
+
+      - name: Cache test model
+        id: cache-model
+        uses: actions/cache@v5
+        with:
+          path: models/Llama-3.2-1B-Instruct-Q8_0.gguf
+          key: test-model-llama-3.2-1b-q8
+
+      - name: Download test model
+        if: steps.cache-model.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          mkdir -p models
+          curl -fsSL --retry 3 --retry-all-errors https://huggingface.co/unsloth/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q8_0.gguf \
+            -o models/Llama-3.2-1B-Instruct-Q8_0.gguf
+
+      - name: Install the wheel and run tests/ft
+        shell: bash
+        run: |
+          python -m venv ft-venv
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            source ft-venv/Scripts/activate
+          else
+            source ft-venv/bin/activate
+          fi
+          python -c "import sysconfig; assert sysconfig.get_config_var('Py_GIL_DISABLED'), 'not a free-threaded build'"
+          TAG=cp$(python -c "import sys; print(f'{sys.version_info[0]}{sys.version_info[1]}')")t
+          WHEEL=$(find wheels -name "*-${TAG}-*.whl" | head -1)
+          if [ -z "$WHEEL" ]; then
+            echo "ERROR: no ${TAG} wheel in wheels/"
+            ls -la wheels/
+            exit 1
+          fi
+          pip install "$WHEEL" pytest pytest-asyncio
+          python -m pytest -x -q --no-header -rs -o pythonpath=tests tests/ft
+
   collect_wheels:
     name: Collect all abi3 and free-threaded wheels
     needs: [build_wheels, build_ft_wheels]
@@ -405,7 +475,7 @@ jobs:
 
   publish:
     name: Publish to GitHub Release
-    needs: [collect_wheels, cross_version_smoke_test]
+    needs: [collect_wheels, cross_version_smoke_test, ft_smoke_test]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 15

@@ -1027,7 +1027,10 @@ document.addEventListener("mouseout", (e) => {
                 if rows:
                     body.append(
                         self._html_backends(
-                            f"{title}", f"latest_by_backend run per backend; {direction}; bars scaled per case", by_backend, rows
+                            f"{title}",
+                            f"latest_by_backend run per backend; {direction}; bars scaled per case",
+                            by_backend,
+                            rows,
                         )
                     )
             body.append("</div>")

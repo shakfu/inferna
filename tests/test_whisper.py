@@ -991,7 +991,9 @@ class TestVadContext:
     def test_matches_full_vad(self, vad, whisper_model_path, sample_audio_path):
         samples, _ = load_wav_file(sample_audio_path)
         ctx = _transcribed(whisper_model_path, sample_audio_path, vad=True)
-        internal = [(ctx.full_get_vad_segment_t0(i), ctx.full_get_vad_segment_t1(i)) for i in range(ctx.full_n_vad_segments())]
+        internal = [
+            (ctx.full_get_vad_segment_t0(i), ctx.full_get_vad_segment_t1(i)) for i in range(ctx.full_n_vad_segments())
+        ]
         assert vad.segments_from_samples(samples) == internal
         del ctx
         gc.collect()
