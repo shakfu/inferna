@@ -1387,6 +1387,14 @@ class GgmlBuilder(Builder):
         """Bare names of core libs shipped/linked by a successful build."""
         return list(self.base_libs) + list(self.extra_libs)
 
+    # whisper.cpp and sd build only their library targets: the extension links llama.cpp's
+    # ggml, so compiling theirs (an hour of ggml-cuda on a cold build) is wasted.
+    OPTIMIZE_DEPENDENCIES: dict[str, Any] = {"CMAKE_OPTIMIZE_DEPENDENCIES": True}
+
+    def _copy_ggml_headers(self, ggml_dir: Path) -> None:
+        """Copy the headers of the ggml tree this build compiled against into include/."""
+        self.glob_copy(ggml_dir / "include", self.include, patterns=["*.h"])
+
     def get_backend_cmake_options(self) -> dict[str, Any]:
         """Each subclass defines its own backend CMake options."""
         raise NotImplementedError
@@ -2092,7 +2100,8 @@ class WhisperCppBuilder(GgmlBuilder):
     version: str = WHISPERCPP_VERSION
     repo_url: str = "https://github.com/ggml-org/whisper.cpp"
     # whisper.cpp ships a single combined `ggml` lib (no split partials).
-    base_libs: list[str] = ["ggml"]
+    # ggml comes from llama.cpp (see GgmlBuilder.OPTIMIZE_DEPENDENCIES).
+    base_libs: list[str] = []
     extra_libs: list[str] = ["whisper", "common"]
     # libcommon's miniaudio and stb_vorbis are public domain (dual-licensed).
     license_files: list[str] = ["LICENSE"]
@@ -2187,12 +2196,17 @@ class WhisperCppBuilder(GgmlBuilder):
             CMAKE_C_VISIBILITY_PRESET="hidden",
             CMAKE_VISIBILITY_INLINES_HIDDEN=True,
             CMAKE_INSTALL_LIBDIR="lib",  # Prevent lib64 on 64-bit Linux
+            **self.OPTIMIZE_DEPENDENCIES,
             **extra,
             **backend_options,
         )
-        self.cmake_build(build_dir=self.build_dir, release=True)
-        self.cmake_install(build_dir=self.build_dir, prefix=self.prefix)
+        self.cmake_build_targets(build_dir=self.build_dir, targets=["whisper", "common"], release=True)
+        self.lib.mkdir(exist_ok=True)
+        self.copy_lib(self.build_dir, "src", "whisper", self.lib)
         self.copy_lib(self.build_dir, "examples", "common", self.lib)
+        self.glob_copy(self.src_dir / "include", self.include, patterns=["*.h"])
+        ggml_src = extra.get("INFERNA_GGML_SOURCE_DIR")
+        self._copy_ggml_headers(Path(ggml_src) if ggml_src else self.src_dir / "ggml")
         # self.glob_copy(self.build_dir / "bin", self.bin, patterns=["*"])
 
 
@@ -2363,7 +2377,7 @@ class StableDiffusionCppBuilder(GgmlBuilder):
 
         self.prefix.mkdir(exist_ok=True)
         self.include.mkdir(exist_ok=True)
-        self.glob_copy(self.src_dir, self.include, patterns=["*.h", "*.hpp"])
+        self.glob_copy(self.src_dir / "include", self.include, patterns=["*.h", "*.hpp"])
         self._copy_licenses()
         # Copy stb headers for zero-dependency image I/O
         stb_src = self.src_dir / "thirdparty"
@@ -2387,12 +2401,18 @@ class StableDiffusionCppBuilder(GgmlBuilder):
             CMAKE_VISIBILITY_INLINES_HIDDEN=True,
             CMAKE_INSTALL_LIBDIR="lib",  # Prevent lib64 on 64-bit Linux
             SD_BUILD_EXAMPLES=examples,
+            **self.OPTIMIZE_DEPENDENCIES,
             **ggml_options,
             **backend_options,
         )
-        self.cmake_build(build_dir=self.build_dir, release=True)
-        self.cmake_install(build_dir=self.build_dir, prefix=self.prefix)
+        # The OBJECT libraries compiled into libstable-diffusion.a: dependency
+        # optimization drops the build order on them, so build them first.
+        objects = ["zip", "onig", "sd-utf8proc"]
+        self.cmake_build_targets(build_dir=self.build_dir, targets=objects, release=True)
+        self.cmake_build_targets(build_dir=self.build_dir, targets=["stable-diffusion"], release=True)
+        self.lib.mkdir(exist_ok=True)
         self.copy_lib(self.build_dir, ".", "stable-diffusion", self.lib)
+        self._copy_ggml_headers(Path(ggml_options["SD_GGML_SOURCE_DIR"]))
 
 
 # ----------------------------------------------------------------------------

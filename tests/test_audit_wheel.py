@@ -208,6 +208,14 @@ def test_windows_passes_with_project_libs_unmangled(tmp_path):
     assert audit_wheel._audit_windows(None, "vulkan", tmp_path) == []
 
 
+@pytest.mark.parametrize("dll", ["python313t.dll", "python314t.dll"])
+def test_windows_allows_free_threaded_python_dll(tmp_path, dll):
+    """A free-threaded wheel is version-specific and imports the interpreter's DLL."""
+    (tmp_path / "inferna").mkdir()
+    (tmp_path / "inferna" / "_native.pyd").write_bytes(_make_pe(["KERNEL32.dll", dll, "VCRUNTIME140.dll"]))
+    assert audit_wheel._audit_windows(None, "", tmp_path) == []
+
+
 def test_windows_driver_dll_only_allowed_for_its_backend(tmp_path, monkeypatch):
     # A host with the Vulkan driver has vulkan-1.dll in System32, which would
     # pass the import as a system DLL; point the lookup at an empty dir.

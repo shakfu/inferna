@@ -377,7 +377,7 @@ WINDOWS_SYSTEM_DLLS = frozenset(
 # bundled copy. vcruntime140*.dll is the exception -- the interpreter ships
 # it and has already loaded it.
 _MSVC_REDIST_RE = re.compile(r"^(msvcp|vcomp|concrt|vccorlib)\d+(_\w+)?\.dll$")
-_PYTHON_SUPPLIED_RE = re.compile(r"^(python3\d*|vcruntime140(_\d+)?)\.dll$")
+_PYTHON_SUPPLIED_RE = re.compile(r"^(python3\d*t?|vcruntime140(_\d+)?)\.dll$")
 
 # Supplied by the GPU driver, never bundled: delvewheel finds these in
 # System32 and leaves them external without being told to. Backend-specific
