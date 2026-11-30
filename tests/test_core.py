@@ -51,6 +51,7 @@ def reference_greedy(model_path, prompt, n):
     return out
 
 
+@pytest.mark.cpu_exact
 def test_greedy_matches_low_level_loop(model, model_path, session):
     r = session.generate(PROMPT, greedy(), max_tokens=16)
     assert r.tokens == reference_greedy(model_path, PROMPT, 16)
@@ -83,6 +84,13 @@ def test_stop_string_across_pieces(session):
     r = session.generate(PROMPT, greedy(), max_tokens=24, stop=["Eiffel Tower"], on_token=pieces.append)
     assert r.text == full[:cut]
     assert "".join(pieces) == r.text
+
+
+def test_earliest_of_several_stop_strings_wins(session):
+    full = session.generate(PROMPT, greedy(), max_tokens=24).text
+    r = session.generate(PROMPT, greedy(), max_tokens=24, stop=["Tower", "Eiffel"])
+    assert r.text == full[: full.index("Eiffel")]
+    assert r.finish_reason == "stop"
 
 
 def test_eog_finishes_with_stop(model, session):

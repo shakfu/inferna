@@ -75,7 +75,7 @@ class TestAsyncLLM:
     async def test_generate(self):
         """Test async generation."""
         with patch.object(LLM, "__init__", return_value=None):
-            with patch.object(LLM, "_generate", return_value="Hello world") as mock_gen:
+            with patch.object(LLM, "generate_with_stats", return_value="Hello world") as mock_gen:
                 llm = AsyncLLM("model.gguf")
                 result = await llm("Test prompt")
                 assert result == "Hello world"
@@ -85,7 +85,7 @@ class TestAsyncLLM:
     async def test_generate_method(self):
         """Test explicit generate method."""
         with patch.object(LLM, "__init__", return_value=None):
-            with patch.object(LLM, "_generate", return_value="Response") as mock_gen:
+            with patch.object(LLM, "generate_with_stats", return_value="Response") as mock_gen:
                 llm = AsyncLLM("model.gguf")
                 result = await llm.generate("Test prompt")
                 assert result == "Response"
@@ -98,7 +98,7 @@ class TestAsyncLLM:
             # Mock config
             llm._llm.config = GenerationConfig()
 
-            with patch.object(LLM, "_generate", return_value="Result") as mock_gen:
+            with patch.object(LLM, "generate_with_stats", return_value="Result") as mock_gen:
                 result = await llm("Prompt", temperature=0.5)
                 assert result == "Result"
                 # Check that config was built with override
@@ -258,18 +258,12 @@ class TestAsyncLLMStream:
     async def test_stream_basic(self):
         """Test basic streaming."""
 
-        def sync_generator(prompt, config):
-            yield "Hello"
-            yield " "
-            yield "World"
-
         with patch.object(LLM, "__init__", return_value=None):
-            llm = AsyncLLM("model.gguf")
-            llm._llm._generate_stream = sync_generator
-
-            chunks = []
-            async for chunk in llm.stream("Test"):
-                chunks.append(chunk)
+            with patch.object(LLM, "__call__", side_effect=lambda *a, **k: iter(["Hello", " ", "World"])):
+                llm = AsyncLLM("model.gguf")
+                chunks = []
+                async for chunk in llm.stream("Test"):
+                    chunks.append(chunk)
 
             assert chunks == ["Hello", " ", "World"]
 
@@ -306,6 +300,34 @@ class TestAsyncIntegration:
                 chunks.append(chunk)
             assert len(chunks) > 0
             assert "".join(chunks)  # Should produce some output
+
+    @pytest.mark.asyncio
+    async def test_stream_break_frees_the_llm(self, model_path):
+        """Leaving the loop early stops generation; the next call does not see a busy LLM."""
+        async with AsyncLLM(model_path, max_tokens=200) as llm:
+            async for _ in llm.stream("Count to one hundred:"):
+                break
+            assert not llm._llm._busy_lock.locked()
+            assert len(await llm("Say hello", max_tokens=4)) > 0
+
+    @pytest.mark.asyncio
+    async def test_stream_timeout_stops_generation(self, model_path):
+        async with AsyncLLM(model_path, max_tokens=200) as llm:
+            with pytest.raises(asyncio.TimeoutError):
+                async for _ in llm.stream("Count to one hundred:", timeout=1e-6):
+                    pass
+            assert not llm._llm._busy_lock.locked()
+            assert len(await llm("Say hello", max_tokens=4)) > 0
+
+    @pytest.mark.asyncio
+    async def test_task_cancel_cancels_generation(self, model_path):
+        async with AsyncLLM(model_path, max_tokens=2000, n_ctx=4096) as llm:
+            task = asyncio.create_task(llm("Count to one thousand:"))
+            await asyncio.sleep(0.3)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert not llm._llm._busy_lock.locked()
 
     @pytest.mark.asyncio
     @pytest.mark.slow

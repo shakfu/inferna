@@ -337,6 +337,7 @@ class TestBatchPooling:
         # Results should be identical
         assert response_no_pool == response_pool
 
+
 class TestBatchGeneratorCleanup:
     """Test BatchGenerator resource cleanup mechanisms."""
 

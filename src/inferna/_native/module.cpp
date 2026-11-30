@@ -15,6 +15,7 @@ NB_MODULE(_native, m) {
 #ifdef INFERNA_WITH_WHISPER
     nb::module_ whisper = m.def_submodule("whisper", "whisper.cpp bindings.");
     inferna::init_whisper(whisper);
+    inferna::init_core_transcriber(core);
 #endif
 #ifdef INFERNA_WITH_SD
     nb::module_ sd = m.def_submodule("sd", "stable-diffusion.cpp bindings.");

@@ -238,7 +238,7 @@ class BatchGenerator:
             prompts,
             _sampler_options(config),
             max_tokens=config.max_tokens,
-            stop=list(config.stop_sequences),
+            stop=[s for s in config.stop_sequences if s],  # "" would match everywhere
             add_special=config.add_bos,
             parse_special=config.parse_special,
         )

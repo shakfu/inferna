@@ -12,6 +12,8 @@
 
 #include "ggml-backend.h"
 #include "common/backend_loader.hpp"
+#include "common/arrays.hpp"
+#include "common/typing.hpp"
 #include "common/busy_lock.hpp"
 #include "core/chat_py.hpp"
 #include "core/core.hpp"
@@ -34,6 +36,13 @@ int resolve_threads(int n) {
 
 struct ModelW {
     std::shared_ptr<core::Model> m;
+};
+
+// The model frees the adapter; model_obj keeps it alive.
+struct LoraAdapterW {
+    llama_adapter_lora* ptr = nullptr;
+    nb::object model_obj;
+    std::string path;
 };
 
 struct SessionW {
@@ -143,10 +152,34 @@ void inferna::init_core(nb::module_& m) {
         .def_prop_ro("path", [](ModelW& s) { return s.m->path(); })
         .def_prop_ro("n_vocab", [](ModelW& s) { return s.m->n_vocab(); })
         .def_prop_ro("n_ctx_train", [](ModelW& s) { return s.m->n_ctx_train(); })
-        .def_prop_ro("chat_template", [](ModelW& s) -> nb::object {
+        .def_prop_ro("n_embd", [](ModelW& s) { return s.m->n_embd(); })
+        .def_prop_ro("n_params", [](ModelW& s) { return s.m->n_params(); })
+        .def_prop_ro("size", [](ModelW& s) { return s.m->size(); }, "Total tensor size in bytes.")
+        .def_prop_ro("desc", [](ModelW& s) { return to_str(s.m->desc()); })
+        .def_prop_ro("chat_template", [](ModelW& s) -> inferna::OptTyped<nb::str> {
             std::string t = s.m->chat_template();
             return t.empty() ? nb::none() : nb::object(to_str(t));
         }, "The model's embedded chat template, or None.")
+        .def("get_default_chat_template", [](ModelW& s) { return to_str(s.m->chat_template()); },
+             "The model's embedded chat template, or ''.")
+        .def("get_default_chat_template_by_name", [](ModelW& s, const std::string& name) {
+            return to_str(s.m->chat_template(name.c_str()));
+        }, "name"_a, "The chat template stored under name, or ''.")
+        .def("load_lora", [](nb::object self, const std::string& path) {
+            auto& s = nb::cast<ModelW&>(self);
+            if (!nb::cast<bool>(nb::module_::import_("os").attr("path").attr("isfile")(path))) {
+                PyErr_SetString(PyExc_FileNotFoundError, ("LoRA adapter file not found: " + path).c_str());
+                throw nb::python_error();
+            }
+            llama_adapter_lora* a;
+            {
+                nb::gil_scoped_release nogil;
+                a = s.m->load_lora(path);
+            }
+            return new LoraAdapterW{a, std::move(self), path};
+        }, "path"_a, nb::rv_policy::take_ownership,
+           "Load a GGUF LoRA adapter for this model. Apply it with Session.set_loras. "
+           "The model frees it.")
         .def("tokenize", [](ModelW& s, const std::string& text, bool add_special, bool parse_special) {
             return s.m->tokenize(text, add_special, parse_special);
         }, "text"_a, "add_special"_a = true, "parse_special"_a = false)
@@ -157,6 +190,11 @@ void inferna::init_core(nb::module_& m) {
         }, "tokens"_a, "special"_a = false)
         .def("is_eog", [](ModelW& s, llama_token t) { return s.m->is_eog(t); }, "token"_a);
     core::py::bind_chat_methods<ModelW>(model_cls, [](ModelW& w) { return w.m->get(); });
+
+    nb::class_<LoraAdapterW>(m, "LoraAdapter", "A LoRA adapter from Model.load_lora.")
+        .def_ro("path", &LoraAdapterW::path)
+        .def_prop_ro("model", [](LoraAdapterW& a) -> inferna::Typed<ModelW> { return a.model_obj; })
+        .def("__repr__", [](LoraAdapterW& a) { return "LoraAdapter(" + nb::cast<std::string>(nb::repr(nb::str(a.path.c_str()))) + ")"; });
 
     nb::class_<core::SamplerOptions>(m, "SamplerOptions",
         "Sampling settings. temperature 0 is greedy; mirostat 1 or 2 replaces top-k/top-p/min-p.")
@@ -191,7 +229,7 @@ void inferna::init_core(nb::module_& m) {
         .def_ro("n_cached", &core::GenerateResult::n_cached, "Prompt tokens reused from the KV cache.")
         .def_ro("prompt_ms", &core::GenerateResult::prompt_ms)
         .def_ro("generate_ms", &core::GenerateResult::generate_ms)
-        .def_prop_ro("logprobs", [](core::GenerateResult& r) -> nb::object {
+        .def_prop_ro("logprobs", [](core::GenerateResult& r) -> inferna::OptTyped<nb::typed<nb::list, nb::typed<nb::tuple, int, nb::str, float, nb::typed<nb::list, nb::typed<nb::tuple, int, nb::str, float>>>>> {
             if (r.logprobs.empty()) return nb::none();
             nb::list out;
             for (const auto& lp : r.logprobs) out.append(logprob_obj(lp));
@@ -225,11 +263,25 @@ void inferna::init_core(nb::module_& m) {
              "model"_a, nb::kw_only(), "n_ctx"_a = 0, "n_batch"_a = 2048, "n_ubatch"_a = 512,
              "n_threads"_a = -1, "n_threads_batch"_a = -1, "n_seq_max"_a = 1,
              "n_ctx 0 uses the model's training context. n_seq_max bounds generate_batch().")
-        .def_prop_ro("model", [](SessionW& s) { return s.model_obj; })
+        .def_prop_ro("model", [](SessionW& s) -> inferna::Typed<ModelW> { return s.model_obj; })
         .def_prop_ro("n_ctx", [](SessionW& s) { inferna::Use use(s); return s.s->n_ctx(); })
         .def_prop_ro("n_batch", [](SessionW& s) { inferna::Use use(s); return s.s->n_batch(); })
         .def_prop_ro("cached_tokens", [](SessionW& s) { inferna::Use use(s); return s.s->cached_tokens(); },
                      "Tokens whose KV the next generate() can reuse.")
+        .def_prop_ro("n_threads", [](SessionW& s) { inferna::Use use(s); return s.s->n_threads(); })
+        .def_prop_ro("n_threads_batch", [](SessionW& s) { inferna::Use use(s); return s.s->n_threads_batch(); })
+        .def("set_loras", [](SessionW& s, std::vector<std::pair<LoraAdapterW*, float>> loras) {
+            inferna::Use use(s);
+            auto* own = nb::cast<ModelW&>(s.model_obj).m.get();
+            std::vector<std::pair<llama_adapter_lora*, float>> v;
+            for (auto& [a, scale] : loras) {
+                if (!a) throw std::invalid_argument("adapter must not be None");
+                if (nb::cast<ModelW&>(a->model_obj).m.get() != own)
+                    throw std::invalid_argument("LoRA adapter " + a->path + " was loaded for another Model");
+                v.emplace_back(a->ptr, scale);
+            }
+            s.s->set_loras(v);
+        }, "loras"_a, "Apply exactly these (adapter, scale) pairs; [] removes all. Clears the prompt cache.")
         .def("set_threads", [](SessionW& s, int n_threads, int n_threads_batch) {
             inferna::Use use(s);
             s.s->set_threads(resolve_threads(n_threads), resolve_threads(n_threads_batch));
@@ -353,11 +405,11 @@ void inferna::init_core(nb::module_& m) {
              "model"_a, nb::kw_only(), "n_ctx"_a = 512, "n_batch"_a = 512, "n_threads"_a = -1,
              "pooling"_a = "mean", "normalize"_a = true,
              "A text longer than min(n_ctx, n_batch) tokens is truncated. normalize is L2.")
-        .def_prop_ro("model", [](EmbedderW& w) { return w.model_obj; })
+        .def_prop_ro("model", [](EmbedderW& w) -> inferna::Typed<ModelW> { return w.model_obj; })
         .def_prop_ro("n_embd", [](EmbedderW& w) { inferna::Use use(w); return w.e->n_embd(); })
         .def_prop_ro("max_tokens", [](EmbedderW& w) { inferna::Use use(w); return w.e->max_tokens(); },
                      "Tokens per text; longer texts are truncated.")
-        .def("embed", [](EmbedderW& w, std::vector<std::string> texts, bool return_counts) -> nb::object {
+        .def("embed", [](EmbedderW& w, std::vector<std::string> texts, bool return_counts) -> inferna::Typed<nb::typed<nb::list, nb::any>> {
             inferna::Use use(w);
             std::vector<core::Embedding> out;
             {
@@ -366,14 +418,14 @@ void inferna::init_core(nb::module_& m) {
             }
             nb::list res;
             for (auto& e : out) {
-                nb::list v;
-                for (float x : e.vector) v.append((double) x);
+                nb::object v = inferna::owned_memview(e.vector.data(), {e.vector.size()});
                 if (return_counts) res.append(nb::make_tuple(v, e.n_tokens));
                 else res.append(v);
             }
             return res;
         }, "texts"_a, nb::kw_only(), "return_counts"_a = false,
-           "One vector per text, or (vector, n_tokens) pairs with return_counts. Runs without the GIL.")
+           "One float32 memoryview per text, or (vector, n_tokens) pairs with return_counts. "
+           "Runs without the GIL.")
         .def("close", [](EmbedderW& w) {
             inferna::BusyScope busy(w.busy, EmbedderW::kBusyMsg);
             w.e.reset();
@@ -383,7 +435,7 @@ void inferna::init_core(nb::module_& m) {
     nb::class_<TokenStreamW>(m, "TokenStream",
         "Iterator over the pieces of a running generate(). close(), or garbage collection, "
         "cancels and joins the worker.")
-        .def("__iter__", [](nb::object self) { return self; })
+        .def("__iter__", [](nb::object self) { return self; }, nb::sig("def __iter__(self) -> typing.Self"))
         .def("__next__", [](TokenStreamW& w) -> nb::str {
             std::string piece;
             core::TokenStream::Status st;
@@ -407,12 +459,12 @@ void inferna::init_core(nb::module_& m) {
             nb::gil_scoped_release nogil;
             w.close();
         }, "Cancel generation if it is running and wait for the worker. Idempotent.")
-        .def("__enter__", [](nb::object self) { return self; })
+        .def("__enter__", [](nb::object self) { return self; }, nb::sig("def __enter__(self) -> typing.Self"))
         .def("__exit__", [](TokenStreamW& w, nb::args) {
             nb::gil_scoped_release nogil;
             w.close();
         })
-        .def_prop_ro("result", [](TokenStreamW& w) -> nb::object {
+        .def_prop_ro("result", [](TokenStreamW& w) -> inferna::OptTyped<core::GenerateResult> {
             if (w.holds_busy.load() || w.ts->error()) return nb::none();
             return nb::cast(w.ts->result());
         }, "The GenerateResult once the stream has ended or been closed; None before that or after an error.");

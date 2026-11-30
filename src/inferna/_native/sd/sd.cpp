@@ -20,6 +20,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <type_traits>
@@ -27,6 +28,8 @@
 #include <vector>
 
 #include "stable-diffusion.h"
+#include "common/arrays.hpp"
+#include "common/typing.hpp"
 
 // stb as static functions: libmtmd.a defines the same stbi_* symbols globally.
 #define STB_IMAGE_STATIC
@@ -160,7 +163,7 @@ static nb::object promote_gray(nb::handle img) {
         out->img.data[i * oc] = out->img.data[i * oc + 1] = out->img.data[i * oc + 2] = v;
         if (c == 2) out->img.data[i * oc + 3] = in.img.data[i * c + 1];
     }
-    return nb::cast(out, nb::rv_policy::take_ownership);
+    return inferna::own(out);
 }
 
 // =============================================================================
@@ -217,7 +220,7 @@ struct SDContextParamsW {
 // boilerplate. Example: SD_PARAM_PATH(SDContextParamsW, p.model_path, model_path_s, "model_path")
 #define SD_PARAM_PATH(WrapperT, FIELD, OWNED_FIELD, NAME)                          \
     .def_prop_rw(NAME,                                                             \
-        [](WrapperT& s) -> nb::object {                                            \
+        [](WrapperT& s) -> inferna::OptTyped<std::string> {                        \
             if (!s.FIELD) return nb::none();                                       \
             return nb::cast(std::string(s.FIELD));                                 \
         },                                                                         \
@@ -328,10 +331,23 @@ struct SDImageGenParamsW {
 // SDContext
 // =============================================================================
 
+// sd's progress and log hooks are process-wide. They dispatch to the context
+// generating on the calling thread, else to the module-level callable.
+struct SDContextW;
+static thread_local SDContextW* t_running = nullptr;
+static void adjust_ctx_hooks(int d_progress, int d_log);
+
+struct RunningOn {
+    SDContextW* prev;
+    explicit RunningOn(SDContextW* c) : prev(t_running) { t_running = c; }
+    ~RunningOn() { t_running = prev; }
+};
+
 struct SDContextW {
     sd_ctx_t* ctx = nullptr;
     nb::object busy_lock;
     nb::object gen_progress_cb;  // keeps the callable passed as C `data` alive
+    nb::object progress_cb, log_cb;  // this context's sd_set_progress/log_callback targets
 
     explicit SDContextW(SDContextParamsW& params) {
         // Validation lives Python-side (inferna.utils.validation) for a
@@ -393,7 +409,11 @@ struct SDContextW {
         busy_lock = threading.attr("Lock")();
     }
 
-    ~SDContextW() { if (ctx) { free_sd_ctx(ctx); ctx = nullptr; } }
+    ~SDContextW() {
+        if (ctx) { free_sd_ctx(ctx); ctx = nullptr; }
+        adjust_ctx_hooks(is_set(progress_cb) ? -1 : 0, is_set(log_cb) ? -1 : 0);
+    }
+    static bool is_set(const nb::object& o) { return o.is_valid() && !o.is_none(); }
     SDContextW(const SDContextW&) = delete;
     SDContextW& operator=(const SDContextW&) = delete;
 
@@ -475,9 +495,45 @@ static inferna::CallbackSlot g_log_cb;
 static inferna::CallbackSlot g_progress_cb;
 static inferna::CallbackSlot g_preview_cb;
 
+// The calling thread's context callable, else the module-level one. Needs the GIL.
+static nb::object pick_cb(nb::object SDContextW::*member, inferna::CallbackSlot& global) {
+    if (t_running && SDContextW::is_set(t_running->*member)) return t_running->*member;
+    return global.get();
+}
+
+static std::mutex g_hook_mu;
+static int g_ctx_progress_n = 0, g_ctx_log_n = 0;
+static bool g_hooks_shutdown = false;
+
+extern "C" void _c_log_cb(sd_log_level_t level, const char* text, void* /*data*/);
+extern "C" void _c_progress_cb(int step, int steps, float time, void* /*data*/);
+
+// Installs a hook only while some callable can receive it: an installed hook
+// replaces sd's own console progress bar and log output.
+static void sync_hooks_locked() {
+    if (g_hooks_shutdown) return;
+    bool p = g_ctx_progress_n > 0 || SDContextW::is_set(g_progress_cb.get());
+    bool l = g_ctx_log_n > 0 || SDContextW::is_set(g_log_cb.get());
+    sd_set_progress_callback(p ? _c_progress_cb : nullptr, nullptr);
+    sd_set_log_callback(l ? _c_log_cb : nullptr, nullptr);
+}
+
+static void sync_hooks() {
+    std::lock_guard<std::mutex> lk(g_hook_mu);
+    sync_hooks_locked();
+}
+
+static void adjust_ctx_hooks(int d_progress, int d_log) {
+    if (!d_progress && !d_log) return;
+    std::lock_guard<std::mutex> lk(g_hook_mu);
+    g_ctx_progress_n += d_progress;
+    g_ctx_log_n += d_log;
+    sync_hooks_locked();
+}
+
 extern "C" void _c_log_cb(sd_log_level_t level, const char* text, void* /*data*/) {
     nb::gil_scoped_acquire gil;
-    nb::object cb = g_log_cb.get();
+    nb::object cb = pick_cb(&SDContextW::log_cb, g_log_cb);
     if (!cb.is_valid() || cb.is_none()) return;
     try {
         cb((int)level, text ? std::string(text) : std::string());
@@ -488,7 +544,7 @@ extern "C" void _c_log_cb(sd_log_level_t level, const char* text, void* /*data*/
 }
 extern "C" void _c_progress_cb(int step, int steps, float time, void* /*data*/) {
     nb::gil_scoped_acquire gil;
-    nb::object cb = g_progress_cb.get();
+    nb::object cb = pick_cb(&SDContextW::progress_cb, g_progress_cb);
     if (!cb.is_valid() || cb.is_none()) return;
     try { cb(step, steps, time); }
     catch (...) {}
@@ -783,7 +839,13 @@ void inferna::init_sd(nb::module_& m) {
         .def_prop_ro("is_valid", [](SDImageW& s){
             return s.img.data != nullptr && s.img.width > 0 && s.img.height > 0;
         })
-        .def("to_numpy", [](SDImageW& s) -> nb::object {
+        .def_prop_ro("data", [](SDImageW& s) -> nb::memoryview {
+            if (!s.img.data || s.img.width == 0 || s.img.height == 0)
+                throw std::runtime_error("Image has no valid data");
+            return inferna::owned_memview(s.img.data, {(size_t) s.img.height, (size_t) s.img.width,
+                                                       (size_t) s.img.channel});
+        }, "A copy of the pixels as a uint8 memoryview shaped (height, width, channels); needs no numpy.")
+        .def("to_numpy", [](SDImageW& s) -> inferna::Typed<nb::any> {
             if (!s.img.data || s.img.width == 0 || s.img.height == 0)
                 throw std::runtime_error("Image has no valid data");
             // Produce a (H, W, C) uint8 ndarray that owns its own copy.
@@ -827,7 +889,7 @@ void inferna::init_sd(nb::module_& m) {
             }
             std::memcpy(w_obj->img.data, arr.data(), sz);
             w_obj->owns = true;
-            return nb::cast(w_obj, nb::rv_policy::take_ownership);
+            return inferna::own(w_obj);
         })
         .def("save_png", [](SDImageW& s, const std::string& path) {
             if (!s.img.data) throw std::runtime_error("Image has no valid data");
@@ -861,7 +923,7 @@ void inferna::init_sd(nb::module_& m) {
             std::memcpy(w_obj->img.data, data, sz);
             stbi_image_free(data);
             w_obj->owns = true;
-            return nb::cast(w_obj, nb::rv_policy::take_ownership);
+            return inferna::own(w_obj);
         }, "path"_a, "channels"_a = 0)
         // Used by the Python wrapper's set_init_image / set_mask_image / etc.
         // — opaque pointer tag the wrapper passes back to the C struct setters.
@@ -1264,7 +1326,7 @@ void inferna::init_sd(nb::module_& m) {
                                         : sd_get_default_sample_method(s.ctx);
             return (int) sd_get_default_scheduler(s.ctx, method);
         }, "sample_method"_a = nb::none())
-        .def("set_generation_progress_callback", [](SDContextW& s, nb::object cb){
+        .def("set_generation_progress_callback", [](SDContextW& s, inferna::Callback cb){
             if (!s.ctx) throw std::runtime_error("Context not initialized");
             // upstream: register or clear only while the context is idle
             inferna::BusyGuard guard(s.busy_lock, SDContextW::kBusyMsg);
@@ -1274,6 +1336,23 @@ void inferna::init_sd(nb::module_& m) {
         }, "callback"_a.none(),
            "Set this context's progress callback, or clear it with None. It receives "
            "(stage, detail, unit, sample_pass, completed, total); total == 0 means unknown.")
+        .def("set_progress_callback", [](SDContextW& s, inferna::Callback cb){
+            inferna::BusyGuard guard(s.busy_lock, SDContextW::kBusyMsg);
+            int d = (int) SDContextW::is_set(cb) - (int) SDContextW::is_set(s.progress_cb);
+            s.progress_cb = cb;
+            adjust_ctx_hooks(d, 0);
+        }, "callback"_a.none(),
+           "Receive sd's step progress, (step, steps, seconds_per_step), for generations on "
+           "this context only; None clears it. Takes precedence over the module-level "
+           "set_progress_callback on the generating thread.")
+        .def("set_log_callback", [](SDContextW& s, inferna::Callback cb){
+            inferna::BusyGuard guard(s.busy_lock, SDContextW::kBusyMsg);
+            int d = (int) SDContextW::is_set(cb) - (int) SDContextW::is_set(s.log_cb);
+            s.log_cb = cb;
+            adjust_ctx_hooks(0, d);
+        }, "callback"_a.none(),
+           "Receive sd's log lines, (level, text), emitted while this context generates; "
+           "None clears it. Takes precedence over the module-level set_log_callback.")
         .def("generate_with_params", [](SDContextW& s, SDImageGenParamsW& params){
             if (!s.ctx) throw std::runtime_error("Context not initialized");
             params.sync_sample();
@@ -1282,6 +1361,7 @@ void inferna::init_sd(nb::module_& m) {
 
             {
                 inferna::BusyGuard guard(s.busy_lock, SDContextW::kBusyMsg);
+                RunningOn running(&s);
                 nb::gil_scoped_release rel;
                 ok = generate_image(s.ctx, &params.p, &result);
             }
@@ -1377,6 +1457,7 @@ void inferna::init_sd(nb::module_& m) {
             bool ok = false;
             {
                 inferna::BusyGuard guard(s.busy_lock, SDContextW::kBusyMsg);
+                RunningOn running(&s);
                 nb::gil_scoped_release rel;
                 ok = generate_video(s.ctx, &vid_params, &result);
             }
@@ -1418,7 +1499,7 @@ void inferna::init_sd(nb::module_& m) {
         })
         .def("detail", [](ADetailerW& s, SDContextW& sd, SDImageW& image, SDImageGenParamsW& params,
                           std::optional<std::string> prompt, std::optional<std::string> negative_prompt,
-                          std::optional<std::string> extra_args) {
+                          std::optional<std::string> extra_args) -> inferna::Typed<SDImageW> {
             if (!s.ctx) throw std::runtime_error("ADetailer has been closed");
             if (!sd.ctx) throw std::runtime_error("Context not initialized");
             if (!image.img.data) throw std::invalid_argument("image has no data");
@@ -1452,7 +1533,7 @@ void inferna::init_sd(nb::module_& m) {
         .def_prop_ro("upscale_factor", [](UpscalerW& s){
             return s.ctx ? get_upscale_factor(s.ctx) : 0;
         })
-        .def("upscale", [](UpscalerW& s, SDImageW& image, int factor){
+        .def("upscale", [](UpscalerW& s, SDImageW& image, int factor) -> inferna::Typed<SDImageW> {
             inferna::BusyScope busy(s.busy, "Upscaler is in use by another thread; create one per thread");
             if (!s.ctx) throw std::runtime_error("Upscaler not initialized");
             if (factor == 0) factor = get_upscale_factor(s.ctx);
@@ -1550,6 +1631,10 @@ void inferna::init_sd(nb::module_& m) {
     // A callback left installed at exit would be released by this module's
     // static destructors after interpreter shutdown, which segfaults.
     nb::module_::import_("atexit").attr("register")(nb::cpp_function([](){
+        {
+            std::lock_guard<std::mutex> lk(g_hook_mu);
+            g_hooks_shutdown = true;
+        }
         sd_set_log_callback(nullptr, nullptr);
         sd_set_progress_callback(nullptr, nullptr);
         sd_set_preview_callback(nullptr, PREVIEW_NONE, 1, false, false, nullptr);
@@ -1557,17 +1642,15 @@ void inferna::init_sd(nb::module_& m) {
         g_progress_cb.set(nb::object());
         g_preview_cb.set(nb::object());
     }));
-    m.def("set_log_callback", [](nb::object cb){
+    m.def("set_log_callback", [](inferna::Callback cb){
         g_log_cb.set(cb);
-        if (cb.is_none()) sd_set_log_callback(nullptr, nullptr);
-        else              sd_set_log_callback(_c_log_cb, nullptr);
+        sync_hooks();
     }, "cb"_a.none());
-    m.def("set_progress_callback", [](nb::object cb){
+    m.def("set_progress_callback", [](inferna::Callback cb){
         g_progress_cb.set(cb);
-        if (cb.is_none()) sd_set_progress_callback(nullptr, nullptr);
-        else              sd_set_progress_callback(_c_progress_cb, nullptr);
+        sync_hooks();
     }, "cb"_a.none());
-    m.def("set_preview_callback", [](nb::object cb, int mode, int interval,
+    m.def("set_preview_callback", [](inferna::Callback cb, int mode, int interval,
                                       bool denoised, bool noisy){
         g_preview_cb.set(cb);
         if (cb.is_none())

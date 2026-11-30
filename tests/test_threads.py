@@ -39,13 +39,13 @@ def test_llm_applies_threads(model_path):
     llm = LLM(model_path, verbose=False)
     try:
         llm("Hi", config=GenerationConfig(max_tokens=1))
-        assert (llm._ctx.n_threads(), llm._ctx.n_threads_batch()) == (physical_cores(), physical_cores())
+        assert (llm._session.n_threads, llm._session.n_threads_batch) == (physical_cores(), physical_cores())
 
         # The context is reused for a same-size request; the new counts still apply.
-        ctx = llm._ctx
+        ctx = llm._session
         llm("Hi", config=GenerationConfig(max_tokens=1, n_threads=2, n_threads_batch=3))
-        assert llm._ctx is ctx
-        assert (ctx.n_threads(), ctx.n_threads_batch()) == (2, 3)
+        assert llm._session is ctx
+        assert (ctx.n_threads, ctx.n_threads_batch) == (2, 3)
         del ctx
     finally:
         llm.close()

@@ -20,8 +20,12 @@ from inferna._native import llama as N
 ROOT = Path(__file__).resolve().parent.parent
 INCLUDE = ROOT / "thirdparty" / "llama.cpp" / "include"
 # core/ holds code shared with the llama bindings, such as the checked sampler.
+# core/transcriber* bind whisper.h, whose field names overlap llama.h's
 NATIVE_SOURCES = sorted(
-    p for d in ("llama", "core") for p in (ROOT / "src" / "inferna" / "_native" / d).rglob("*.[ch]pp")
+    p
+    for d in ("llama", "core")
+    for p in (ROOT / "src" / "inferna" / "_native" / d).rglob("*.[ch]pp")
+    if not p.name.startswith("transcriber")
 )
 
 pytestmark = pytest.mark.skipif(not (INCLUDE / "llama.h").exists(), reason="llama.cpp headers not built")

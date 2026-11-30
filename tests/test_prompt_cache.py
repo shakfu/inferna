@@ -1,7 +1,7 @@
 """Tests for the prompt-cache layer (KV reuse across calls).
 
 Coverage:
-  * Shadow tracking: ``LLM._kv_seq_tokens`` reflects the actual KV
+  * Shadow tracking: ``LLM._kv_seq_tokens`` (the session's ``cached_tokens``) reflects the actual KV
     state after each generation (prompt + sampled).
   * Prefix-share fast path: an identical follow-up call is materially
     faster than the first (full-prefill) call, and produces identical
@@ -53,8 +53,8 @@ class TestShadowTracking:
         r = llm("hello world", config=deterministic_config)
         # Shadow holds the prompt tokens followed by the sampled tokens
         # (which is what's currently in seq 0's KV).
-        prompt_tokens = llm.vocab.tokenize("hello world", add_special=True, parse_special=False)
-        sampled = llm.vocab.tokenize(r.text, add_special=False, parse_special=False)
+        prompt_tokens = llm.model.tokenize("hello world", add_special=True, parse_special=False)
+        sampled = llm.model.tokenize(r.text, add_special=False, parse_special=False)
         assert len(llm._kv_seq_tokens) >= len(prompt_tokens)
         assert llm._kv_seq_tokens[: len(prompt_tokens)] == list(prompt_tokens)
         # The exact tail length depends on whether the model EOG'd

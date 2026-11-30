@@ -631,15 +631,16 @@ class SDImageGenParams(_n.SDImageGenParams):
 
     # ---- image setters --------------------------------------------------------
 
-    def set_init_image(self, image: SDImage) -> None:
+    # The native setters take (native image, keep-alive owner); these take an SDImage.
+    def set_init_image(self, image: SDImage) -> None:  # type: ignore[override]
         self._init_image_ref = image
         super().set_init_image(image._native, image)
 
-    def set_mask_image(self, image: SDImage) -> None:
+    def set_mask_image(self, image: SDImage) -> None:  # type: ignore[override]
         self._mask_image_ref = image
         super().set_mask_image(image._native, image)
 
-    def set_control_image(self, image: SDImage, strength: float = 1.0) -> None:
+    def set_control_image(self, image: SDImage, strength: float = 1.0) -> None:  # type: ignore[override]
         self._control_image_ref = image
         super().set_control_image(image._native, image)
         self.control_strength = strength
@@ -772,7 +773,7 @@ class SDContext(_n.SDContext):
     def get_default_sample_method(self) -> SampleMethod:
         return SampleMethod(super().get_default_sample_method())
 
-    def get_default_scheduler(self, sample_method: Optional[SampleMethod] = None) -> Scheduler:
+    def get_default_scheduler(self, sample_method: Optional[int] = None) -> Scheduler:
         sm = int(sample_method) if sample_method is not None else None
         return Scheduler(super().get_default_scheduler(sm))
 
@@ -863,7 +864,30 @@ class SDContext(_n.SDContext):
 
         super().set_generation_progress_callback(_wrap)
 
-    def generate_with_params(self, params: SDImageGenParams) -> List[SDImage]:
+    def set_progress_callback(self, callback: Optional[Callable[[int, int, float], None]]) -> None:
+        """Receive ``(step, steps, seconds_per_step)`` for generations on this context only.
+
+        sd's progress hook is process-wide; it dispatches to the context
+        generating on the calling thread, else to the module-level
+        :func:`set_progress_callback`. None clears it. Exceptions are logged.
+
+        Raises:
+            RuntimeError: The context is in use by another thread.
+        """
+        super().set_progress_callback(None if callback is None else _logged(callback, "progress"))
+
+    def set_log_callback(self, callback: Optional[Callable[[LogLevel, str], None]]) -> None:
+        """Receive sd's ``(level, text)`` log lines emitted while this context generates.
+
+        Dispatch is as for :meth:`set_progress_callback`. None clears it.
+        """
+        if callback is None:
+            super().set_log_callback(None)
+            return
+        cb = _logged(callback, "log")
+        super().set_log_callback(lambda level, text: cb(LogLevel(level), text))
+
+    def generate_with_params(self, params: _n.SDImageGenParams) -> List[SDImage]:
         out = super().generate_with_params(params)
         return [SDImage(native) for native in out]
 
@@ -1109,7 +1133,11 @@ def commit() -> str:
 
 def list_devices() -> list[tuple[str, str]]:
     """(name, description) of each ggml backend device."""
-    return [tuple(line.split("\t", 1)) for line in _n.list_devices().splitlines()]
+    devices = []
+    for line in _n.list_devices().splitlines():
+        name, _, desc = line.partition("\t")
+        devices.append((name, desc))
+    return devices
 
 
 def ggml_backend_load_all() -> None:
@@ -1212,6 +1240,16 @@ def save_imatrix(path: str) -> None:
 
 
 # ---- callbacks --------------------------------------------------------------
+
+
+def _logged(callback: Callable[..., None], what: str) -> Callable[..., None]:
+    def _wrap(*args: Any) -> None:
+        try:
+            callback(*args)
+        except Exception as e:
+            _logger.warning("Exception in sd %s callback: %s", what, e)
+
+    return _wrap
 
 
 def set_log_callback(callback: Optional[Callable[[LogLevel, str], None]]) -> None:

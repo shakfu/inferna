@@ -4277,7 +4277,7 @@ class Application(ShellCmd, metaclass=MetaCommander):
                     ctx.decode(batch)
                     for _ in range(20):  # Generate 20 tokens
                         token = sampler.sample(ctx, -1)
-                        if model.token_is_eog(token):
+                        if model.get_vocab().is_eog(token):
                             break
                         sampler.accept(token)
                         batch = llama_batch_get_one([token])
@@ -4450,7 +4450,7 @@ class Application(ShellCmd, metaclass=MetaCommander):
         sampler = LlamaSampler(sampler_params)
         sampler.add_greedy()
 
-        prompt_tokens = model.tokenize(args.prompt.encode(), add_bos=True, special=True)
+        prompt_tokens = model.get_vocab().tokenize(args.prompt, add_special=True, parse_special=True)
         n_prompt = len(prompt_tokens)
 
         results = []
@@ -4483,7 +4483,7 @@ class Application(ShellCmd, metaclass=MetaCommander):
             generated = 0
             for _ in range(args.n_tokens):
                 token = sampler.sample(ctx, -1)
-                if model.token_is_eog(token):
+                if model.get_vocab().is_eog(token):
                     break
                 sampler.accept(token)
                 batch = llama_batch_get_one([token])

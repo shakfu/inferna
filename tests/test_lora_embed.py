@@ -133,10 +133,10 @@ class TestEmbed:
 
     def test_embed_after_close_recreates_context(self, llm: LLM) -> None:
         llm.embed("warm up")
-        assert llm._embed_ctx is not None
+        assert llm._embedder is not None
         llm.close()
-        assert llm._embed_ctx is None
+        assert llm._embedder is None
         # Recreate via fresh embed() call.
         vec = llm.embed("hello again")
-        assert llm._embed_ctx is not None
+        assert llm._embedder is not None
         assert len(vec) == llm.model.n_embd

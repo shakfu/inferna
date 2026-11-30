@@ -78,11 +78,20 @@ jobs:
       - name: Smoke test - imports
         run: python -c "import inferna; from inferna import LLM, complete, chat; print(f'inferna {inferna.__version__}')"
 
+      # The checked-in .pyi files must match what nanobind's stubgen
+      # produces for this build.
+      - name: Check type stubs
+        run: python scripts/gen_stubs.py --check
+
       - name: Run pytest subset
         run: |
           pip install pytest pytest-asyncio pytest-mock
           pytest -x -q --no-header \
             -o pythonpath= \
+            tests/test_core.py \
+            tests/test_core_stream.py \
+            tests/test_core_batch.py \
+            tests/test_chat_template.py \
             tests/test_generate.py \
             tests/test_chat.py \
             tests/test_batching.py \

@@ -139,3 +139,52 @@ def test_parallel_core_streams_match_serial(model_path):
 
     serial = [run(i) for i in range(N_THREADS)]
     assert _run_parallel(run, N_THREADS) == serial
+
+
+def test_parallel_core_batches_match_serial(model_path):
+    from inferna import core
+
+    m = core.Model(model_path)
+    o = core.SamplerOptions()
+    o.temperature = 0.0
+
+    def run(i):
+        s = core.Session(m, n_ctx=512, n_threads=2, n_threads_batch=2, n_seq_max=2)
+        return [r.tokens for r in s.generate_batch([PROMPTS[i], PROMPTS[-1 - i]], o, max_tokens=N_TOKENS)]
+
+    serial = [run(i) for i in range(N_THREADS)]
+    assert _run_parallel(run, N_THREADS) == serial
+
+
+def test_parallel_embedders_match_serial(model_path):
+    from inferna import core
+
+    m = core.Model(model_path)
+
+    def run(i):
+        return core.Embedder(m, n_threads=2).embed([PROMPTS[i]])
+
+    serial = [run(i) for i in range(N_THREADS)]
+    assert _run_parallel(run, N_THREADS) == serial
+
+
+def test_parallel_transcribers_match_serial():
+    import array
+    import os
+    import wave
+
+    from inferna import core
+
+    if not (os.path.exists("models/ggml-base.en.bin") and os.path.exists("tests/samples/jfk.wav")):
+        pytest.skip("needs ggml-base.en.bin and jfk.wav")
+    with wave.open("tests/samples/jfk.wav", "rb") as w:
+        audio = array.array("f", (s / 32768.0 for s in array.array("h", w.readframes(-1))))
+    trs = [core.Transcriber("models/ggml-base.en.bin", use_gpu=False) for _ in range(2)]
+
+    def run(i):
+        return trs[i].transcribe(audio, n_threads=2).segments
+
+    serial = [run(i) for i in range(2)]
+    assert _run_parallel(run, 2) == serial
+    for t in trs:
+        t.close()

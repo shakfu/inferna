@@ -100,15 +100,13 @@ class TestLogprobsLive:
 
     def test_top_logprobs_capped_at_vocab(self, llm: LLM) -> None:
         # Asking for more top-K entries than the vocab has should
-        # silently cap at vocab size, not crash. Verified via the
-        # capping-helper directly so we don't pay the cost of
-        # materialising n_vocab TopLogprob objects per generated token.
+        # silently cap at vocab size, not crash. One token keeps the
+        # n_vocab TopLogprob objects to a single step.
         from inferna.api import TopLogprob
 
-        # Drive a tiny generation just to populate the live context's
-        # logits, then call the helper with an oversized k.
-        llm("Hi.", logprobs=True, top_logprobs=1)
-        oversize = llm.vocab.n_vocab + 5
-        record = llm._build_token_logprob(llm._ctx, llm.vocab.token_bos(), oversize)
-        assert len(record.top_logprobs) == llm.vocab.n_vocab
+        n_vocab = llm.model.n_vocab
+        r = llm("Hi.", config=GenerationConfig(max_tokens=1, temperature=0.0), top_logprobs=n_vocab + 5)
+        (record,) = r.logprobs
+        assert len(record.top_logprobs) == n_vocab
         assert all(isinstance(tl, TopLogprob) for tl in record.top_logprobs)
+        assert len({tl.token_id for tl in record.top_logprobs}) == n_vocab

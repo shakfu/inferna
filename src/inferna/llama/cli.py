@@ -438,7 +438,7 @@ class LlamaCLI:
             return []
 
         assert self.vocab is not None
-        return cast(List[int], self.vocab.tokenize(prompt, add_special=True, parse_special=True))
+        return self.vocab.tokenize(prompt, add_special=True, parse_special=True)
 
     def _generate_text(self, args: argparse.Namespace, prompt_tokens: List[int]) -> str:
         """Generate text based on the prompt.

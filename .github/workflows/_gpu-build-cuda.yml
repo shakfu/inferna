@@ -8,7 +8,7 @@ on:
   workflow_call:
     inputs:
       wheel_kind:
-        description: '"stable" | "abi3" — controls artifact + cache key prefix'
+        description: '"stable" | "abi3" | "ft" (free-threaded) — controls artifact + cache key prefix'
         type: string
         required: true
       cibw_version:
@@ -35,11 +35,13 @@ on:
 jobs:
   build:
     if: inputs.enabled
-    name: ${{ inputs.wheel_kind == 'abi3' && 'CUDA 12.4 abi3' || 'CUDA 12.4' }} - Linux x86_64 (${{ inputs.link_mode }})
+    name: CUDA 12.4${{ inputs.wheel_kind != 'stable' && format(' {0}', inputs.wheel_kind) || '' }} - Linux x86_64 (${{ inputs.link_mode }})
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     env:
       CIBW_BUILD: ${{ inputs.cibw_build }}
+      # cibuildwheel skips cp3xxt selectors unless free-threading is enabled
+      CIBW_ENABLE: ${{ inputs.wheel_kind == 'ft' && 'cpython-freethreading' || '' }}
 
     steps:
       # Fail fast on bad input values. workflow_call doesn't support
@@ -50,8 +52,8 @@ jobs:
         shell: bash
         run: |
           case "${{ inputs.wheel_kind }}" in
-            stable|abi3) ;;
-            *) echo "::error::wheel_kind must be 'stable' or 'abi3', got '${{ inputs.wheel_kind }}'"; exit 1 ;;
+            stable|abi3|ft) ;;
+            *) echo "::error::wheel_kind must be 'stable', 'abi3' or 'ft', got '${{ inputs.wheel_kind }}'"; exit 1 ;;
           esac
           case "${{ inputs.link_mode }}" in
             dynamic|static) ;;
@@ -79,7 +81,7 @@ jobs:
         uses: actions/cache@v5
         with:
           path: thirdparty/
-          key: deps-${{ inputs.wheel_kind == 'abi3' && 'abi3-' || '' }}cuda-${{ inputs.link_mode }}-${{ hashFiles('scripts/manage.py', 'scripts/versions.toml', 'scripts/patches/*.patch', 'scripts/cmake/*.cmake', 'pyproject.toml', '.github/workflows/_gpu-build-cuda.yml') }}
+          key: deps-${{ inputs.wheel_kind != 'stable' && format('{0}-', inputs.wheel_kind) || '' }}cuda-${{ inputs.link_mode }}-${{ hashFiles('scripts/manage.py', 'scripts/versions.toml', 'scripts/patches/*.patch', 'scripts/cmake/*.cmake', 'pyproject.toml', '.github/workflows/_gpu-build-cuda.yml') }}
 
       - name: Set up Python
         uses: actions/setup-python@v7
@@ -95,7 +97,7 @@ jobs:
       - name: ccache
         uses: hendrikmuhs/ccache-action@v1.2
         with:
-          key: ccache-${{ inputs.wheel_kind == 'abi3' && 'abi3-' || '' }}cuda-${{ inputs.link_mode }}
+          key: ccache-${{ inputs.wheel_kind != 'stable' && format('{0}-', inputs.wheel_kind) || '' }}cuda-${{ inputs.link_mode }}
           evict-old-files: 1d
 
       - name: Build CUDA wheels
@@ -147,5 +149,5 @@ jobs:
       - name: Upload wheels
         uses: actions/upload-artifact@v7
         with:
-          name: wheels-${{ inputs.wheel_kind == 'abi3' && 'abi3-' || '' }}cuda-linux-x86_64
+          name: wheels-${{ inputs.wheel_kind != 'stable' && format('{0}-', inputs.wheel_kind) || '' }}cuda-linux-x86_64
           path: ./wheelhouse/*.whl

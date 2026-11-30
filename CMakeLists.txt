@@ -623,7 +623,8 @@ set(_NATIVE_SOURCES
     "${NATIVE_DIR}/core/bind.cpp"
 )
 if(WITH_WHISPER)
-    list(APPEND _NATIVE_SOURCES "${NATIVE_DIR}/whisper/whisper.cpp")
+    list(APPEND _NATIVE_SOURCES "${NATIVE_DIR}/whisper/whisper.cpp"
+        "${NATIVE_DIR}/core/transcriber.cpp" "${NATIVE_DIR}/core/transcriber_bind.cpp")
 endif()
 if(WITH_STABLEDIFFUSION)
     list(APPEND _NATIVE_SOURCES "${NATIVE_DIR}/sd/sd.cpp")
@@ -637,6 +638,7 @@ target_include_directories(_native PRIVATE "${NATIVE_DIR}" "${LLAMACPP_INCLUDE}"
 # conflict with llama.cpp's (#pragma once is path-based). Each sees only its own.
 if(WITH_WHISPER)
     set_source_files_properties("${NATIVE_DIR}/whisper/whisper.cpp"
+        "${NATIVE_DIR}/core/transcriber.cpp" "${NATIVE_DIR}/core/transcriber_bind.cpp"
         PROPERTIES INCLUDE_DIRECTORIES "${WHISPERCPP_INCLUDE}")
     target_compile_definitions(_native PRIVATE INFERNA_WITH_WHISPER)
 endif()

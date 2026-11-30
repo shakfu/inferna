@@ -85,17 +85,17 @@ class MultimodalProcessor:
     @property
     def supports_vision(self) -> bool:
         """Check if vision processing is supported."""
-        return cast(bool, self._supports_vision)
+        return self._supports_vision
 
     @property
     def supports_audio(self) -> bool:
         """Check if audio processing is supported."""
-        return cast(bool, self._supports_audio)
+        return self._supports_audio
 
     @property
     def audio_sample_rate(self) -> int:
         """Get supported audio bitrate in Hz."""
-        return cast(int, self._audio_sample_rate)
+        return self._audio_sample_rate
 
     def process_image(
         self, text: str, image: Union[str, bytes, "Image.Image"], add_special: bool = True, parse_special: bool = True

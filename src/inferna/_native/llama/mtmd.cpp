@@ -19,6 +19,8 @@
 #include <vector>
 
 #include "llama.h"
+#include "common/arrays.hpp"
+#include "common/typing.hpp"
 #include "mtmd.h"
 #include "mtmd-helper.h"
 
@@ -235,21 +237,21 @@ mtmd_helper_video_init_params video_params(float fps_target, const std::optional
     return params;
 }
 
-nb::object wrap_video(mtmd_helper_video* vid, nb::object ctx_obj, const std::string& what) {
+inferna::Typed<MtmdVideoW> wrap_video(mtmd_helper_video* vid, nb::object ctx_obj, const std::string& what) {
     if (!vid) throw std::runtime_error(
         "Failed to open video" + what + ". Check that the data is a readable video and that "
         "ffmpeg/ffprobe are installed and on PATH (or pass ffmpeg_bin_dir).");
     auto* w = new MtmdVideoW();
     w->ptr = vid;
     w->ctx_ref = ctx_obj;
-    return nb::cast(w, nb::rv_policy::take_ownership);
+    return inferna::own(w);
 }
 
-nb::object own_bitmap(mtmd_bitmap* bmp) {
+inferna::Typed<MtmdBitmapW> own_bitmap(mtmd_bitmap* bmp) {
     auto* w = new MtmdBitmapW();
     w->ptr = bmp;
     w->owner = true;
-    return nb::cast(w, nb::rv_policy::take_ownership);
+    return inferna::own(w);
 }
 
 std::vector<std::string> voice_names(const mtmd_context* ctx) {
@@ -376,7 +378,7 @@ void register_mtmd(nb::module_& m) {
                     throw std::runtime_error("Failed to create image bitmap");
                 }
                 w->owner = true;
-                return nb::cast(w, nb::rv_policy::take_ownership);
+                return inferna::own(w);
             }, "width"_a, "height"_a, "data"_a)
         .def_static("create_audio",
             [](std::vector<float> samples){
@@ -387,7 +389,7 @@ void register_mtmd(nb::module_& m) {
                     throw std::runtime_error("Failed to create audio bitmap");
                 }
                 w->owner = true;
-                return nb::cast(w, nb::rv_policy::take_ownership);
+                return inferna::own(w);
             }, "samples"_a)
         .def_static("from_file",
             [](nb::object ctx_obj, const std::string& file_path){
@@ -418,7 +420,7 @@ void register_mtmd(nb::module_& m) {
                     throw std::runtime_error("Failed to load bitmap from file: " + file_path);
                 }
                 w->owner = true;
-                return nb::cast(w, nb::rv_policy::take_ownership);
+                return inferna::own(w);
             }, "mtmd_ctx"_a.none(), "file_path"_a)
         .def_static("from_buffer",
             [](MtmdContextW& ctx, nb::bytes data){
@@ -433,7 +435,7 @@ void register_mtmd(nb::module_& m) {
                     throw std::runtime_error("Failed to load bitmap from buffer");
                 }
                 w->owner = true;
-                return nb::cast(w, nb::rv_policy::take_ownership);
+                return inferna::own(w);
             }, "mtmd_ctx"_a, "data"_a)
         .def_prop_ro("width", [](MtmdBitmapW& s){
             if (!s.ptr) throw std::runtime_error("Bitmap not initialized");
@@ -458,7 +460,7 @@ void register_mtmd(nb::module_& m) {
             return (bool) mtmd_bitmap_is_voice(s.ptr);
         }, "True for a predefined-voice bitmap from MtmdContext.gen_audio_voice.")
         .def_prop_rw("id",
-            [](MtmdBitmapW& s) -> nb::object {
+            [](MtmdBitmapW& s) -> inferna::OptTyped<std::string> {
                 if (!s.ptr) throw std::runtime_error("Bitmap not initialized");
                 const char* id = mtmd_bitmap_get_id(s.ptr);
                 return id ? nb::cast(std::string(id)) : nb::none();
@@ -487,7 +489,7 @@ void register_mtmd(nb::module_& m) {
             if (!s.ptr) throw std::runtime_error("Chunk not initialized");
             return mtmd_input_chunk_get_n_pos(s.ptr);
         })
-        .def_prop_ro("id", [](MtmdInputChunkW& s) -> nb::object {
+        .def_prop_ro("id", [](MtmdInputChunkW& s) -> inferna::OptTyped<std::string> {
             if (!s.ptr) throw std::runtime_error("Chunk not initialized");
             const char* id = mtmd_input_chunk_get_id(s.ptr);
             return id ? nb::cast(std::string(id)) : nb::none();
@@ -527,7 +529,7 @@ void register_mtmd(nb::module_& m) {
                 w->ptr = mtmd_input_chunks_get(s.ptr, (size_t) idx);
                 w->owner = false;
                 w->parent = self_obj;
-                return nb::cast(w, nb::rv_policy::take_ownership);
+                return inferna::own(w);
             })
         .def_prop_ro("total_tokens", [](MtmdInputChunksW& s){
             return s.ptr ? mtmd_helper_get_n_tokens(s.ptr) : (size_t) 0;
@@ -643,7 +645,7 @@ void register_mtmd(nb::module_& m) {
             w->ptr = mtmd_batch_init(s.ptr);
             if (!w->ptr) { delete w; throw std::runtime_error("Failed to create mtmd batch"); }
             w->ctx_ref = self_obj;
-            return nb::cast(w, nb::rv_policy::take_ownership);
+            return inferna::own(w);
         }, "Create an MtmdBatch for encoding several media chunks in one pass.")
         .def("open_video",
             [](nb::object self_obj, const std::string& path, float fps_target,
@@ -726,7 +728,7 @@ void register_mtmd(nb::module_& m) {
                     throw std::runtime_error(
                         "Tokenization failed with error code: " + std::to_string(rc));
                 }
-                return nb::cast(chunks, nb::rv_policy::take_ownership);
+                return inferna::own(chunks);
             },
             "text"_a, "bitmaps"_a, "add_special"_a = true, "parse_special"_a = true)
         .def("encode_chunk", [](MtmdContextW& s, MtmdInputChunkW& chunk){
@@ -755,8 +757,7 @@ void register_mtmd(nb::module_& m) {
                                                 + "] (the last encoded chunk), got " + std::to_string(n_tokens));
                 float* embd = mtmd_get_output_embd(s.ptr);
                 if (!embd) throw std::runtime_error("No embeddings available");
-                size_t total = (size_t) n_tokens * (size_t) n_embd;
-                return std::vector<float>(embd, embd + total);
+                return inferna::owned_memview(embd, {(size_t) n_tokens * (size_t) n_embd});
             }, "n_tokens"_a, "n_embd"_a,
             "Output embeddings of the last encoded chunk, flat row-major. n_embd is the "
             "text model's input embedding width, LlamaModel.n_embd_inp.")
@@ -842,13 +843,12 @@ void register_mtmd(nb::module_& m) {
             const float* embd = mtmd_batch_get_output_embd(s.ptr, chunk.ptr);
             if (!embd) throw std::runtime_error(
                 "No output embeddings for this chunk; was it added to the batch and was encode() called?");
-            size_t total = mtmd_input_chunk_get_n_tokens(chunk.ptr) * (size_t) n_embd;
-            return std::vector<float>(embd, embd + total);
+            return inferna::owned_memview(embd, {mtmd_input_chunk_get_n_tokens(chunk.ptr) * (size_t) n_embd});
         }, "chunk"_a, "n_embd"_a,
            "Embeddings of ``chunk`` from the last encode(), flat row-major (n_tokens * n_embd), "
            "as MtmdContext.get_output_embeddings. n_embd is LlamaModel.n_embd_inp.")
         .def("close", [](MtmdBatchW& s){ inferna::BusyScope busy(s.busy, kChildBusyMsg); s.close(); }, "Release the native batch. Idempotent.")
-        .def("__enter__", [](nb::object self){ return self; })
+        .def("__enter__", [](nb::object self){ return self; }, nb::sig("def __enter__(self) -> typing.Self"))
         .def("__exit__", [](MtmdBatchW& s, nb::args){
             inferna::BusyScope busy(s.busy, kChildBusyMsg);
             s.close();
@@ -869,7 +869,7 @@ void register_mtmd(nb::module_& m) {
             d["fps"] = inf.fps; d["n_frames"] = inf.n_frames;
             return d;
         }, "``width``, ``height``, effective ``fps``, and estimated ``n_frames`` (-1 if unknown).")
-        .def("read_next", [](MtmdVideoW& s) -> nb::object {
+        .def("read_next", [](MtmdVideoW& s) -> inferna::OptTyped<nb::typed<nb::tuple, nb::str, nb::any>> {
             ChildUse use(s);
             mtmd_bitmap* bmp = nullptr;
             char* text = nullptr;
@@ -889,14 +889,14 @@ void register_mtmd(nb::module_& m) {
             }
             return nb::none();
         }, "Next ``(kind, value)`` item, or None at end of stream.")
-        .def("__iter__", [](nb::object self){ return self; })
-        .def("__next__", [](nb::object self){
+        .def("__iter__", [](nb::object self){ return self; }, nb::sig("def __iter__(self) -> typing.Self"))
+        .def("__next__", [](nb::object self) -> inferna::Typed<nb::typed<nb::tuple, nb::str, nb::any>> {
             nb::object item = self.attr("read_next")();
             if (item.is_none()) throw nb::stop_iteration();
             return item;
         })
         .def("close", [](MtmdVideoW& s){ inferna::BusyScope busy(s.busy, kChildBusyMsg); s.close(); }, "Release the native video reader. Idempotent.")
-        .def("__enter__", [](nb::object self){ return self; })
+        .def("__enter__", [](nb::object self){ return self; }, nb::sig("def __enter__(self) -> typing.Self"))
         .def("__exit__", [](MtmdVideoW& s, nb::args){
             inferna::BusyScope busy(s.busy, kChildBusyMsg);
             s.close();
@@ -924,7 +924,7 @@ void register_mtmd(nb::module_& m) {
         }, "rate_in"_a, "rate_out"_a)
         .def_ro("rate_in", &MtmdResamplerW::rate_in)
         .def_ro("rate_out", &MtmdResamplerW::rate_out)
-        .def("process", [](MtmdResamplerW& s, std::vector<float> samples){
+        .def("process", [](MtmdResamplerW& s, std::vector<float> samples) -> inferna::Typed<inferna::ArrayFloatName> {
             inferna::BusyScope busy(s.busy, kChildBusyMsg);
             if (!s.ptr) throw std::runtime_error("Resampler is closed");
             const float* out = nullptr;
@@ -939,7 +939,7 @@ void register_mtmd(nb::module_& m) {
            "Resample one chunk of float32 samples (any float sequence, e.g. array('f')). Returns "
            "array('f'), which may be empty while the filter fills.")
         .def("close", [](MtmdResamplerW& s){ inferna::BusyScope busy(s.busy, kChildBusyMsg); s.close(); }, "Release the native resampler. Idempotent.")
-        .def("__enter__", [](nb::object self){ return self; })
+        .def("__enter__", [](nb::object self){ return self; }, nb::sig("def __enter__(self) -> typing.Self"))
         .def("__exit__", [](MtmdResamplerW& s, nb::args){
             inferna::BusyScope busy(s.busy, kChildBusyMsg);
             s.close();
@@ -1100,7 +1100,7 @@ void register_mtmd(nb::module_& m) {
             s.prompt_done = false;
         }, "Discard the current utterance.")
         .def("close", [](MtmdAudioGeneratorW& s){ inferna::BusyScope busy(s.busy, kChildBusyMsg); s.close(); }, "Release the native generator. Idempotent.")
-        .def("__enter__", [](nb::object self){ return self; })
+        .def("__enter__", [](nb::object self){ return self; }, nb::sig("def __enter__(self) -> typing.Self"))
         .def("__exit__", [](MtmdAudioGeneratorW& s, nb::args){
             inferna::BusyScope busy(s.busy, kChildBusyMsg);
             s.close();

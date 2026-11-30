@@ -195,9 +195,29 @@ Model::~Model() { llama_model_free(model_); }
 int Model::n_vocab() const { return llama_vocab_n_tokens(vocab_); }
 int Model::n_ctx_train() const { return llama_model_n_ctx_train(model_); }
 
-std::string Model::chat_template() const {
-    const char* t = llama_model_chat_template(model_, nullptr);
+int Model::n_embd() const { return llama_model_n_embd(model_); }
+uint64_t Model::n_params() const { return llama_model_n_params(model_); }
+uint64_t Model::size() const { return llama_model_size(model_); }
+
+std::string Model::desc() const {
+    char buf[256];
+    int n = llama_model_desc(model_, buf, sizeof(buf));
+    return n > 0 ? std::string(buf, std::min((size_t) n, sizeof(buf) - 1)) : std::string();
+}
+
+std::string Model::chat_template(const char* name) const {
+    const char* t = llama_model_chat_template(model_, name);
     return t ? std::string(t) : std::string();
+}
+
+llama_adapter_lora* Model::load_lora(const std::string& path) const {
+    llama_adapter_lora* a;
+    {
+        std::lock_guard<std::mutex> lk(lora_mu_);
+        a = llama_adapter_lora_init(model_, path.c_str());
+    }
+    if (!a) throw std::invalid_argument("Failed to load LoRA adapter from: " + path);
+    return a;
 }
 
 std::vector<llama_token> Model::tokenize(const std::string& text, bool add_special, bool parse_special) const {
@@ -360,6 +380,8 @@ Session::Session(std::shared_ptr<const Model> model, const SessionOptions& opts)
     p.n_ubatch = std::min(opts.n_ubatch, opts.n_batch);
     if (opts.n_seq_max == 0 || opts.n_seq_max > llama_max_parallel_sequences())
         throw std::invalid_argument("n_seq_max must be in [1, " + std::to_string(llama_max_parallel_sequences()) + "]");
+    if (opts.n_seq_max > opts.n_batch)  // llama.cpp asserts: it reserves one output per sequence
+        throw std::invalid_argument("n_seq_max must not exceed n_batch");
     p.n_seq_max = opts.n_seq_max;
     p.kv_unified = true;  // every sequence may use the whole context
     p.n_threads = opts.n_threads;
@@ -378,6 +400,20 @@ uint32_t Session::n_ctx() const { return llama_n_ctx(ctx_); }
 uint32_t Session::n_batch() const { return llama_n_batch(ctx_); }
 
 void Session::set_threads(int n_threads, int n_threads_batch) { llama_set_n_threads(ctx_, n_threads, n_threads_batch); }
+int Session::n_threads() const { return llama_n_threads(ctx_); }
+int Session::n_threads_batch() const { return llama_n_threads_batch(ctx_); }
+
+void Session::set_loras(const std::vector<std::pair<llama_adapter_lora*, float>>& loras) {
+    std::vector<llama_adapter_lora*> adapters;
+    std::vector<float> scales;
+    for (const auto& [a, s] : loras) {
+        adapters.push_back(a);
+        scales.push_back(s);
+    }
+    if (llama_set_adapters_lora(ctx_, adapters.data(), adapters.size(), scales.data()) != 0)
+        throw std::runtime_error("llama_set_adapters_lora failed");
+    cached_.clear();
+}
 
 void Session::reset() {
     if (llama_memory_t mem = llama_get_memory(ctx_)) llama_memory_clear(mem, true);

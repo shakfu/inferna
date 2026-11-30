@@ -46,7 +46,14 @@ public:
     const std::string& path() const { return path_; }
     int n_vocab() const;
     int n_ctx_train() const;
-    std::string chat_template() const;  // empty when the model has none
+    int n_embd() const;
+    uint64_t n_params() const;
+    uint64_t size() const;
+    std::string desc() const;
+    // The default template, or the one stored under name; empty when absent.
+    std::string chat_template(const char* name = nullptr) const;
+    // The model frees its adapters. Throws std::invalid_argument when loading fails.
+    llama_adapter_lora* load_lora(const std::string& path) const;
 
     std::vector<llama_token> tokenize(const std::string& text, bool add_special, bool parse_special) const;
     std::string token_bytes(llama_token token, bool special) const;
@@ -57,6 +64,7 @@ private:
     llama_model* model_ = nullptr;
     const llama_vocab* vocab_ = nullptr;
     std::string path_;
+    mutable std::mutex lora_mu_;  // loading registers the adapter with the model
 };
 
 struct SamplerOptions {
@@ -162,6 +170,10 @@ public:
     uint32_t n_ctx() const;
     uint32_t n_batch() const;
     void set_threads(int n_threads, int n_threads_batch);
+    int n_threads() const;
+    int n_threads_batch() const;
+    // Replaces the applied adapter set and clears the prompt cache: the KV was computed without it.
+    void set_loras(const std::vector<std::pair<llama_adapter_lora*, float>>& loras);
     const std::vector<llama_token>& cached_tokens() const { return cached_; }
 
 private:

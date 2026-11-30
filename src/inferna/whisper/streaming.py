@@ -123,7 +123,7 @@ class WhisperStreamer:
             _wh.disable_logging()
         _wh.ggml_backend_load_all()
 
-        self._ctx = _wh.WhisperContext(model_path)
+        self._ctx: Optional[_wh.WhisperContext] = _wh.WhisperContext(model_path)
 
         # Step / length expressed in 16 kHz samples for fast comparisons.
         self._step_samples = step_ms * WHISPER_SAMPLE_RATE // 1000
@@ -278,7 +278,10 @@ class WhisperStreamer:
         # carrying a prior pass's hallucinations forward.
         params.no_context = True
 
-        rc = self._ctx.full(audio, params)
+        if self._ctx is None:
+            raise RuntimeError("WhisperStreamer is closed")
+        ctx = self._ctx
+        rc = ctx.full(audio, params)
         if rc != 0:
             raise RuntimeError(f"whisper_full failed: rc={rc}")
 
@@ -286,7 +289,7 @@ class WhisperStreamer:
         # whisper.cpp's API. Convert to seconds and shift by the
         # window's absolute start position so they're stream-relative.
         window_start_sec = self._window_start_samples / WHISPER_SAMPLE_RATE
-        n = self._ctx.full_n_segments()
+        n = ctx.full_n_segments()
         segments: List[StreamSegment] = []
         # Anything entirely within the soon-to-be-discarded prefix is
         # final this pass; anything that touches the trailing edge is
@@ -297,9 +300,9 @@ class WhisperStreamer:
         audio_end_sec = window_start_sec + len(audio) / WHISPER_SAMPLE_RATE
         step_sec = self.step_ms / 1000.0
         for i in range(n):
-            t0_cs = self._ctx.full_get_segment_t0(i)
-            t1_cs = self._ctx.full_get_segment_t1(i)
-            text = self._ctx.full_get_segment_text(i)
+            t0_cs = ctx.full_get_segment_t0(i)
+            t1_cs = ctx.full_get_segment_t1(i)
+            text = ctx.full_get_segment_text(i)
             t0 = window_start_sec + t0_cs / 100.0
             t1 = window_start_sec + t1_cs / 100.0
             # Drop segments we've already emitted as final on a prior

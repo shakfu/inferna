@@ -350,8 +350,8 @@ class Embedder:
                 else:
                     todo.append(i)
             if todo:
-                for i, vec in zip(todo, self._emb.embed([texts[i] for i in todo])):
-                    out[i] = vec
+                for i, view in zip(todo, self._emb.embed([texts[i] for i in todo])):
+                    out[i] = vec = view.tolist()
                     if self._cache is not None:
                         self._cache.put(texts[i], tuple(vec))
             return [v for v in out if v is not None]
@@ -397,7 +397,7 @@ class Embedder:
 
     def _embed_single(self, text: str) -> EmbeddingResult:
         [(embedding, n_tokens)] = self._emb.embed([text], return_counts=True)
-        return EmbeddingResult(embedding=embedding, text=text, token_count=n_tokens)
+        return EmbeddingResult(embedding=embedding.tolist(), text=text, token_count=n_tokens)
 
     def close(self) -> None:
         """Release the native context and model. Idempotent.

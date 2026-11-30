@@ -178,8 +178,7 @@ class TestLLM:
         """Test LLM initialization."""
         gen = LLM(model_path, verbose=False)
         assert gen.model_path == model_path
-        assert gen.model is not None
-        assert gen.vocab is not None
+        assert gen.model.n_vocab > 0
 
     @pytest.mark.slow
     def test_simple_generation(self, model_path):
@@ -338,17 +337,17 @@ class TestLLMResourceManagement:
 
         # Generate to create context
         llm("Hello", config=config)
-        assert llm._ctx is not None
+        assert llm._session is not None
         assert llm._ctx_size > 0
 
         # Reset context
         llm.reset_context()
-        assert llm._ctx is None
+        assert llm._session is None
         assert llm._ctx_size == 0
 
         # Next generation should create new context
         llm("World", config=config)
-        assert llm._ctx is not None
+        assert llm._session is not None
         assert llm._ctx_size > 0
 
         llm.close()
@@ -374,6 +373,24 @@ class TestLLMResourceManagement:
 
         llm.close()
 
+    def test_unconsumed_stream_releases_the_llm(self, model_path):
+        """A stream dropped before its first chunk stops generation and frees the LLM."""
+        with LLM(model_path, verbose=False) as llm:
+            config = GenerationConfig(max_tokens=200, temperature=0.0)
+            stream = llm("Count to one hundred:", config=config, stream=True)
+            del stream
+            assert not llm._busy_lock.locked()
+            assert llm("Hi", config=GenerationConfig(max_tokens=2)).text is not None
+
+    def test_finish_reason_reports_length_and_stop(self, model_path):
+        with LLM(model_path, verbose=False) as llm:
+            r = llm("Count: 1, 2, 3,", config=GenerationConfig(max_tokens=3, temperature=0.0))
+            assert r.finish_reason == "length"
+            assert r.stats.generated_tokens == 3
+            r = llm("Count: 1, 2, 3,", config=GenerationConfig(max_tokens=20, temperature=0.0, stop_sequences=["5"]))
+            assert r.finish_reason == "stop"
+            assert "5" not in r.text
+
     @pytest.mark.slow
     def test_multiple_generations_same_instance(self, model_path):
         """Test multiple generations reuse context efficiently."""
@@ -390,7 +407,7 @@ class TestLLMResourceManagement:
             assert all(len(r) > 0 for r in responses)
 
             # Context should exist and be reused
-            assert llm._ctx is not None
+            assert llm._session is not None
 
 
 class TestConvenienceFunctions:
@@ -557,35 +574,6 @@ class TestStopSequences:
         assert isinstance(full_response, str)  # streaming returns str chunks
         # Stop sequence should not be in output
         assert not full_response.endswith(".")
-
-    def test_find_stop_sequence_helper(self, model_path):
-        """Test the _find_stop_sequence helper method."""
-        gen = LLM(model_path)
-
-        # Single stop sequence
-        pos, length = gen._find_stop_sequence("hello world", ["world"])
-        assert pos == 6
-        assert length == 5
-
-        # Multiple stop sequences - should find earliest
-        pos, length = gen._find_stop_sequence("hello world", ["world", "ell"])
-        assert pos == 1  # "ell" starts at position 1
-        assert length == 3
-
-        # No match
-        pos, length = gen._find_stop_sequence("hello world", ["xyz", "abc"])
-        assert pos is None
-        assert length == 0
-
-        # Empty stop sequences
-        pos, length = gen._find_stop_sequence("hello world", [])
-        assert pos is None
-        assert length == 0
-
-        # Stop sequence at start
-        pos, length = gen._find_stop_sequence("hello world", ["hello"])
-        assert pos == 0
-        assert length == 5
 
 
 if __name__ == "__main__":

@@ -21,7 +21,7 @@ _N_AUDIO_CODES = 4096
 
 def save_wav16(filename: str, data: List[float], sample_rate: int) -> bool:
     """Save audio data as 16-bit WAV file"""
-    return cast(bool, cy.save_wav16_from_list(filename, data, sample_rate))
+    return cy.save_wav16_from_list(filename, data, sample_rate)
 
 
 def twiddle(k: int, N: int) -> Tuple[float, float]:
@@ -94,14 +94,14 @@ def embd_to_audio(embd: List[float], n_codes: int, n_embd: int, n_threads: int =
         if env[i] > 0:
             audio[i] /= env[i]
 
-    return cast(List[float], audio)
+    return audio
 
 
 def process_text(text: str, tts_version: str = "0.2") -> str:
     """Process text for TTS input"""
     # Convert version string to int for Cython function
     version_int = 0 if tts_version == "0.2" else 1  # OUTETTS_V0_2 = 0, OUTETTS_V0_3 = 1
-    return cast(str, cy.process_text(text, version_int))
+    return cy.process_text(text, version_int)
 
 
 def prepare_guide_tokens(vocab: Any, text: str, tts_version: str = "0.2") -> List[int]:
@@ -499,7 +499,7 @@ lovely<|t_0.56|><|code_start|><|634|><|596|><|1766|><|1556|><|1306|><|1285|><|14
 
         try:
             # One row per code; get_embeddings() returns only the first row
-            embeddings = []
+            embeddings: List[float] = []
             for i in range(n_codes):
                 embeddings.extend(self.context_cts.get_embeddings_ith(i))
         except Exception as e:

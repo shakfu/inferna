@@ -64,8 +64,13 @@ def test_suppressed_tokens_are_never_sampled():
 def test_llm_sampler_applies_suppress_tokens():
     from inferna import LLM, GenerationConfig
 
+    model = cy.LlamaModel(str(CHATTERBOX), verbose=False)
+    suppress = set(model.get_vocab().get_suppress_tokens())
+    del model
     with LLM(str(CHATTERBOX), verbose=False) as llm:
-        llm("Hello", config=GenerationConfig(max_tokens=1))
-        assert llm._sampler.chain_get(0).name() == "logit-bias"
+        # temp 100 flattens the distribution; unsuppressed, 16 of 20 draws hit the set
+        for seed in range(20):
+            r = llm("Hello", config=GenerationConfig(max_tokens=1, temperature=100.0, seed=seed), logprobs=True)
+            assert not {lp.token_id for lp in r.logprobs} & suppress
     del llm
     gc.collect()

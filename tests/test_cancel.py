@@ -183,16 +183,19 @@ class TestCancellation:
 
     def test_context_cancel_property_roundtrip(self, model_path):
         """LlamaContext.cancel is a Python-visible bint mirror."""
-        llm = LLM(model_path)
+        import inferna.llama.llama_cpp as cy
+
+        model = cy.LlamaModel(model_path, verbose=False)
+        params = cy.LlamaContextParams()
+        params.n_ctx = 64
+        ctx = cy.LlamaContext(model, params)
         try:
-            list(llm("Warm up.", config=GenerationConfig(max_tokens=2), stream=True))
-            ctx = llm._ctx
-            assert ctx is not None
             assert ctx.cancel is False
             ctx.cancel = True
             assert ctx.cancel is True
             ctx.cancel = False
             assert ctx.cancel is False
         finally:
-            del llm
+            ctx.close()
+            del ctx, model
             gc.collect()

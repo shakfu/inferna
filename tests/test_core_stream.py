@@ -31,6 +31,7 @@ def greedy():
     return o
 
 
+@pytest.mark.cpu_exact
 @pytest.mark.parametrize("stop", [[], ["Eiffel Tower"]])
 def test_stream_matches_generate(session, stop):
     ref = session.generate(PROMPT, greedy(), max_tokens=24, stop=stop)
@@ -96,6 +97,7 @@ def test_cancel_and_close_from_other_threads(session):
         assert ts.result.finish_reason == "cancelled"
 
 
+@pytest.mark.cpu_exact
 def test_slow_consumer_gets_every_piece(session):
     ref = session.generate(PROMPT, greedy(), max_tokens=100)
     ts = session.stream(PROMPT, greedy(), max_tokens=100)
@@ -104,6 +106,7 @@ def test_slow_consumer_gets_every_piece(session):
     assert first + "".join(ts) == ref.text
 
 
+@pytest.mark.cpu_exact
 async def test_async_generate_and_stream(session):
     ref = session.generate(PROMPT, greedy(), max_tokens=16)
     a = core.AsyncSession(session)

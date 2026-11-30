@@ -15,7 +15,8 @@ Embedder::Embedder(std::shared_ptr<const Model> model, const EmbedderOptions& op
     p.n_ctx = opts.n_ctx ? opts.n_ctx : (uint32_t) model_->n_ctx_train();
     // as llama.cpp's embedding example: a non-causal model needs each sequence in one ubatch
     p.n_batch = p.n_ubatch = opts.n_batch;
-    p.n_seq_max = llama_max_parallel_sequences();
+    // llama.cpp asserts n_seq_max <= n_batch (it reserves one output per sequence)
+    p.n_seq_max = (uint32_t) std::min<size_t>(llama_max_parallel_sequences(), opts.n_batch);
     p.kv_unified = true;
     p.n_threads = p.n_threads_batch = opts.n_threads;
     p.embeddings = true;

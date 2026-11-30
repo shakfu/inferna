@@ -249,6 +249,10 @@ def pytest_configure(config):
     config.addinivalue_line("markers", "integration: marks tests as integration tests")
     config.addinivalue_line("markers", "requires_model: marks tests that require the test model")
     config.addinivalue_line("markers", "gpu: marks tests that require GPU acceleration")
+    config.addinivalue_line(
+        "markers",
+        "cpu_exact: compares outputs of differently shaped batches for equality; skipped on GPU builds",
+    )
 
 
 def pytest_collection_modifyitems(config, items):
@@ -262,6 +266,16 @@ def pytest_collection_modifyitems(config, items):
 
     Tests can also be explicitly marked with @pytest.mark.requires_model.
     """
+    import inferna.llama.llama_cpp as cy
+
+    # GPU kernels round differently by batch shape, so equal inputs decoded as
+    # different batches give different logits. CPU results do not depend on it.
+    if cy.llama_supports_gpu_offload():
+        skip_gpu = pytest.mark.skip(reason="exact equality across batch shapes holds on CPU builds only")
+        for item in items:
+            if "cpu_exact" in item.keywords:
+                item.add_marker(skip_gpu)
+
     model_file = ROOT / DEFAULT_MODEL
 
     # Fixtures that require the model to exist

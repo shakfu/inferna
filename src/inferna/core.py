@@ -9,11 +9,13 @@ asyncio through the default executor. ``Model.apply_chat_template`` and
 """
 
 import asyncio
-from typing import Any, Optional
+from dataclasses import dataclass, field
+from typing import Any, List, Optional, Tuple
 
 from inferna._native.core import (
     Embedder,
     GenerateResult,
+    LoraAdapter,
     Model,
     SamplerOptions,
     Session,
@@ -27,13 +29,55 @@ __all__ = [
     "AsyncTokenStream",
     "Embedder",
     "GenerateResult",
+    "LoraAdapter",
     "Model",
     "SamplerOptions",
     "Session",
     "TemplateError",
+    "Segment",
     "TokenStream",
+    "Transcriber",
+    "Transcription",
     "render_template",
 ]
+
+
+@dataclass(frozen=True)
+class Segment:
+    """One transcribed segment. Times are in seconds."""
+
+    start: float
+    end: float
+    text: str
+    no_speech_prob: float = 0.0
+    speaker_turn_next: bool = False
+    # (token_id, text, p, start, end) per text token, with token_timestamps=True
+    tokens: List[Tuple[int, str, float, float, float]] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class Transcription:
+    """The result of ``Transcriber.transcribe``."""
+
+    segments: List[Segment]
+    language: str
+    cancelled: bool = False
+
+    @property
+    def text(self) -> str:
+        return "".join(s.text for s in self.segments)
+
+
+try:
+    from inferna._native.core import Transcriber
+except ImportError:  # built without whisper
+
+    class Transcriber:  # type: ignore[no-redef]
+        """Unavailable: inferna was built with WITH_WHISPER=0."""
+
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            raise ImportError("inferna.core.Transcriber needs a build with WITH_WHISPER=1")
+
 
 _END = object()
 
@@ -97,4 +141,7 @@ class AsyncSession:
             async for piece in pieces:
                 if on_token is not None:
                     on_token(piece)
-        return pieces.result
+        r = pieces.result
+        if r is None:  # an error is raised by the iteration instead
+            raise RuntimeError("generation ended without a result")
+        return r

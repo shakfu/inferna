@@ -142,3 +142,22 @@ def test_numpy_input_still_supported():
 
     with pytest.raises(ValueError):
         streamer._coerce_samples(np.zeros((2, 2), dtype=np.float32))
+
+
+def test_llama_arrays_without_numpy(model_path):
+    """Logits and embeddings come back as memoryviews with numpy absent."""
+    proc = _run_without_numpy(f"""
+        import inferna.llama.llama_cpp as cy
+        cy.disable_logging()
+        model = cy.LlamaModel({model_path!r}, verbose=False)
+        params = cy.LlamaContextParams()
+        params.n_ctx = 64
+        ctx = cy.LlamaContext(model, params)
+        vocab = model.get_vocab()
+        ctx.decode(cy.llama_batch_get_one(vocab.tokenize('Hi', add_special=True, parse_special=False)))
+        logits = ctx.get_logits_ith(-1)
+        assert isinstance(logits, memoryview) and len(logits) == vocab.n_vocab
+        print('ok')
+    """)
+    assert proc.returncode == 0, proc.stderr
+    assert "ok" in proc.stdout

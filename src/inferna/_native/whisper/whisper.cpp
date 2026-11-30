@@ -16,6 +16,8 @@
 #include <vector>
 
 #include "whisper.h"
+#include "common/arrays.hpp"
+#include "common/typing.hpp"
 
 #include "common/busy_lock.hpp"
 
@@ -451,10 +453,7 @@ static void bind_pipeline(nb::class_<W>& cls) {
             // only the last token's row is computed; the others are stale
             if (!s.n_decoded) throw std::runtime_error("no logits; call decode() first");
             size_t n_vocab = (size_t) whisper_model_n_vocab(r.ctx);
-            float* out = new float[n_vocab];
-            std::memcpy(out, r.logits() + (size_t)(s.n_decoded - 1) * n_vocab, n_vocab * sizeof(float));
-            nb::capsule owner(out, [](void* p) noexcept { delete[] (float*) p; });
-            return nb::ndarray<nb::numpy, float, nb::ndim<1>>(out, {n_vocab}, owner);
+            return inferna::owned_memview(r.logits() + (size_t)(s.n_decoded - 1) * n_vocab, {n_vocab});
         }, "Logits of the last token of the last decode(), shape (n_vocab,).")
         .def("lang_auto_detect", [](W& s, int offset_ms, int n_threads) {
             WhisperResult r = s.res();
@@ -462,12 +461,11 @@ static void bind_pipeline(nb::class_<W>& cls) {
             if (!whisper_is_multilingual(r.ctx))
                 throw std::invalid_argument("lang_auto_detect needs a multilingual model");
             size_t n = (size_t) whisper_lang_max_id() + 1;
-            float* probs = new float[n]();
-            nb::capsule owner(probs, [](void* p) noexcept { delete[] (float*) p; });
+            std::vector<float> probs(n);
             s.n_decoded = 0;
-            int id = run_locked(s, [&]{ return r.lang_auto_detect(offset_ms, n_threads, probs); });
+            int id = run_locked(s, [&]{ return r.lang_auto_detect(offset_ms, n_threads, probs.data()); });
             if (id < 0) throw std::runtime_error("lang_auto_detect failed with error " + std::to_string(id));
-            return nb::make_tuple(id, nb::ndarray<nb::numpy, float, nb::ndim<1>>(probs, {n}, owner));
+            return nb::make_tuple(id, inferna::owned_memview(probs.data(), {n}));
         }, "offset_ms"_a = 0, "n_threads"_a = 1,
            "Detect the language from the mel at offset_ms: (lang_id, probs indexed by lang id).");
 }
@@ -508,11 +506,13 @@ void inferna::init_whisper(nb::module_& m) {
         ns["N_FFT"]       = WHISPER_N_FFT;
         ns["HOP_LENGTH"]  = WHISPER_HOP_LENGTH;
         ns["CHUNK_SIZE"]  = WHISPER_CHUNK_SIZE;
+        ns["__module__"] = "inferna._native.whisper";  // so stubgen emits the class
         m.attr("WHISPER") = pytype("WHISPER", nb::make_tuple(), ns);
 
         nb::dict ss;
         ss["GREEDY"]      = (int) WHISPER_SAMPLING_GREEDY;
         ss["BEAM_SEARCH"] = (int) WHISPER_SAMPLING_BEAM_SEARCH;
+        ss["__module__"] = "inferna._native.whisper";  // so stubgen emits the class
         m.attr("WhisperSamplingStrategy") = pytype("WhisperSamplingStrategy", nb::make_tuple(), ss);
 
         nb::dict ah;
@@ -531,6 +531,7 @@ void inferna::init_whisper(nb::module_& m) {
         ah["LARGE_V2"]        = (int) WHISPER_AHEADS_LARGE_V2;
         ah["LARGE_V3"]        = (int) WHISPER_AHEADS_LARGE_V3;
         ah["LARGE_V3_TURBO"]  = (int) WHISPER_AHEADS_LARGE_V3_TURBO;
+        ah["__module__"] = "inferna._native.whisper";  // so stubgen emits the class
         m.attr("WhisperAheadsPreset") = pytype("WhisperAheadsPreset", nb::make_tuple(), ah);
 
         nb::dict gr;
@@ -541,6 +542,7 @@ void inferna::init_whisper(nb::module_& m) {
         gr["CHAR_NOT"]       = (int) WHISPER_GRETYPE_CHAR_NOT;
         gr["CHAR_RNG_UPPER"] = (int) WHISPER_GRETYPE_CHAR_RNG_UPPER;
         gr["CHAR_ALT"]       = (int) WHISPER_GRETYPE_CHAR_ALT;
+        gr["__module__"] = "inferna._native.whisper";  // so stubgen emits the class
         m.attr("WhisperGretype") = pytype("WhisperGretype", nb::make_tuple(), gr);
     }
 
@@ -610,7 +612,7 @@ void inferna::init_whisper(nb::module_& m) {
     // -------------------------------------------------------------------------
     // WhisperFullParams
     // -------------------------------------------------------------------------
-    auto opt_str_get = [](const char* p) -> nb::object {
+    auto opt_str_get = [](const char* p) -> inferna::OptTyped<std::string> {
         if (!p) return nb::none();
         return nb::cast(std::string(p));
     };
@@ -763,7 +765,7 @@ void inferna::init_whisper(nb::module_& m) {
             [](WhisperFullParamsW& s){
                 auto* w = new WhisperVadParamsW();
                 w->c = s.c.vad_params;
-                return nb::cast(w, nb::rv_policy::take_ownership);
+                return inferna::own(w);
             },
             [](WhisperFullParamsW& s, WhisperVadParamsW& v){ s.c.vad_params = v.c; });
 
@@ -864,11 +866,11 @@ void inferna::init_whisper(nb::module_& m) {
         .def("lang_max_id", [](WhisperContextW&) { return whisper_lang_max_id(); })
         .def("lang_id",     [](WhisperContextW&, const std::string& lang) {
             return whisper_lang_id(lang.c_str()); })
-        .def("lang_str", [](WhisperContextW&, int id) -> nb::object {
+        .def("lang_str", [](WhisperContextW&, int id) -> inferna::OptTyped<std::string> {
             const char* r = whisper_lang_str(id);
             return r ? nb::cast(std::string(r)) : nb::none();
         })
-        .def("lang_str_full", [](WhisperContextW&, int id) -> nb::object {
+        .def("lang_str_full", [](WhisperContextW&, int id) -> inferna::OptTyped<std::string> {
             const char* r = whisper_lang_str_full(id);
             return r ? nb::cast(std::string(r)) : nb::none();
         })
@@ -895,7 +897,7 @@ void inferna::init_whisper(nb::module_& m) {
              "samples"_a, "params"_a = nb::none(), "n_processors"_a = 2,
              "Split the audio into n_processors chunks run on parallel states; results "
              "are merged into this context. Words at chunk boundaries can be lost.")
-        .def("get_timings", [](WhisperContextW& s) -> nb::object {
+        .def("get_timings", [](WhisperContextW& s) -> inferna::OptTyped<nb::typed<nb::dict, nb::str, float>> {
             s.ensure_valid();
             // allocated with new; the caller owns it
             std::unique_ptr<whisper_timings> t(whisper_get_timings(s.ctx));
@@ -930,7 +932,7 @@ void inferna::init_whisper(nb::module_& m) {
             s.free_state();
         }, "Free the state's buffers; it is unusable afterwards.")
         .def_prop_ro("is_valid", [](WhisperStateW& s){ return s.state != nullptr; })
-        .def_prop_ro("ctx", [](WhisperStateW& s){ return s.parent; })
+        .def_prop_ro("ctx", [](WhisperStateW& s) -> inferna::Typed<WhisperContextW> { return s.parent; })
         .def_prop_ro("_busy_lock", [](WhisperStateW& s){ return s.busy_lock; })
         .def("full",
              [](WhisperStateW& s, Samples samples, std::optional<WhisperFullParamsW*> params) {
@@ -991,10 +993,7 @@ void inferna::init_whisper(nb::module_& m) {
         .def("probs", [](WhisperVadContextW& s) {
             whisper_vad_context* ctx = s.get();
             size_t n = (size_t) whisper_vad_n_probs(ctx);
-            float* out = new float[n];
-            std::memcpy(out, whisper_vad_probs(ctx), n * sizeof(float));
-            nb::capsule owner(out, [](void* p) noexcept { delete[] (float*) p; });
-            return nb::ndarray<nb::numpy, float, nb::ndim<1>>(out, {n}, owner);
+            return inferna::owned_memview(whisper_vad_probs(ctx), {n});
         }, "Speech probability per window from the last detect_speech().")
         .def("segments_from_probs", [](WhisperVadContextW& s, std::optional<WhisperVadParamsW*> params) {
             whisper_vad_context* ctx = s.get();

@@ -47,7 +47,7 @@ inline nb::str apply_chat_template(const llama_model* model, nb::handle messages
     return to_str(out);
 }
 
-inline nb::object tts_prompt(const llama_model* model, const std::string& text, const std::string& language,
+inline nb::typed<nb::object, std::optional<nb::str>> tts_prompt(const llama_model* model, const std::string& text, const std::string& language,
                              const std::string& voice) {
     std::string out = core::tts_prompt(model, text, language, voice);
     return out.empty() ? nb::none() : nb::object(to_str(out));

@@ -27,7 +27,7 @@ import json
 import math
 import re
 import threading
-from typing import Any, Optional, Tuple, Union
+from typing import Any, Optional, Sequence, Tuple, Union
 
 from inferna._native.core import render_template
 
@@ -311,11 +311,13 @@ class DecisionModel:
         cparams.n_ctx = n_ctx
         cparams.n_batch = n_ctx
         if self.type in _EMBD_TYPES:
-            # read from the embeddings output: every prompt token is an output, in one ubatch
+            # read from the embeddings output, the whole prompt in one ubatch. Outputs are
+            # only the positions read: the compute buffer holds n_vocab floats per output
+            # (kev: 4 GB at n_ctx=4096 if every token were one).
             cparams.n_ubatch = n_ctx
             cparams.embeddings = True
             cparams.pooling_type = 0  # LLAMA_POOLING_TYPE_NONE
-            cparams.n_outputs_max = n_ctx
+            cparams.n_outputs_max = min(n_ctx, self.n_options_max + 1)  # the options and the last token
             cparams.n_outputs_max_per_seq = 1
         if n_threads is not None:
             cparams.n_threads = n_threads
@@ -323,6 +325,7 @@ class DecisionModel:
         cparams.swa_full = False  # llama-server's default, it decides which prefixes the memory keeps
         self.ctx = LlamaContext(model, cparams, verbose=False)
         self.n_batch = n_ctx
+        self._n_outputs_max = cparams.n_outputs_max or n_ctx  # 0: n_batch
         self.cache_prompt = cache_prompt
         self._cached: list[int] = []  # the prompt in the KV cache
         self._lock = threading.Lock()  # one context, so one request at a time
@@ -579,14 +582,18 @@ class DecisionModel:
 
     # -- evaluation ----------------------------------------------------------
 
-    def _decode(self, tokens: list[int], all_outputs: bool, pos_first: int = -1) -> int:
+    def _decode(self, tokens: list[int], read: Sequence[int] = ()) -> int:
         """Evaluate ``tokens``; return n_past, the number of tokens reused from the KV cache.
 
-        Batch index i is prompt position n_past + i. ``pos_first`` is the first position
-        that is read, -1 if only the last one.
+        Batch index i is prompt position n_past + i. ``read`` are the positions whose
+        output is read besides the last one, in ascending order.
         """
         if len(tokens) > self.n_batch:
             raise ValueError(f"prompt has {len(tokens)} tokens, the batch size is {self.n_batch}; increase n_ctx")
+        outputs = set(read) | {len(tokens) - 1}
+        if len(outputs) > self._n_outputs_max:  # llama.cpp asserts on more
+            raise ValueError(f"{len(outputs)} outputs, the context holds {self._n_outputs_max}")
+        pos_first = read[0] if read else -1
         n_past = 0
         # llama-server: a non-causal context reads the whole prompt in one batch, it reuses nothing
         if self.cache_prompt and self.ctx.get_causal_attn():
@@ -612,7 +619,7 @@ class DecisionModel:
         for i in range(n_past, len(tokens)):
             idx = batch.add_token(0, tokens[i])
             batch.set_pos(idx, [i])
-            if all_outputs or i == len(tokens) - 1:
+            if i in outputs:
                 batch.set_output_logits(idx)
         self.ctx.process(LLAMA_PROCESS_TYPE_DECODE, batch)
         self._cached = list(tokens)
@@ -624,26 +631,26 @@ class DecisionModel:
         column = _QUESTION_TYPES.index(question["type"])
         if self.type == "lfm2-d1-omni":
             tokens, markers = self._d1omni_tokens(prompt, len(question["options"]))
-            n_past = self._decode(tokens, all_outputs=True, pos_first=markers[0])
+            n_past = self._decode(tokens, read=markers)
             return [self.ctx.get_embeddings_ith(m - n_past)[column] for m in markers], len(tokens)
         tokens = self.vocab.tokenize(prompt, add_special=False, parse_special=True)
         if self.type in _LABEL_TYPES:
-            self._decode(tokens, all_outputs=False)
+            self._decode(tokens)
             logits = self.ctx.get_logits_ith(-1)
             return [logits[t] for t in self.labels[: self._n_outputs(question)]], len(tokens)
         if self.type == "lfm2-d1":
-            self._decode(tokens, all_outputs=False)
+            self._decode(tokens)
             logits = self.ctx.get_logits_ith(-1)
             return [max(logits[t] for t in group) for group in self._d1_labels(question)[1]], len(tokens)
         if self.type == "laya":
             tokens, markers = self._laya_tokens(tokens, len(question["options"]))
-            n_past = self._decode(tokens, all_outputs=True, pos_first=markers[0])
+            n_past = self._decode(tokens, read=markers)
             return [self.ctx.get_embeddings_ith(m - n_past)[column] for m in markers], len(tokens)
         # kev: an option is read at its end token, the question at the last token
         markers = [i for i, t in enumerate(tokens) if t == self.token_marker]
         if len(markers) != len(question["options"]):
             raise RuntimeError("unexpected layout of the decision prompt")
-        n_past = self._decode(tokens, all_outputs=True, pos_first=markers[0])
+        n_past = self._decode(tokens, read=markers)
         q = self.ctx.get_embeddings_ith(len(tokens) - 1 - n_past)
         n = len(q) // 2
         scale = math.sqrt(n)

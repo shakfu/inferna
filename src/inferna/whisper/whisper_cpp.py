@@ -12,33 +12,30 @@ if not hasattr(_ext, "whisper"):
     raise ImportError("inferna was built without whisper.cpp; rebuild with WITH_WHISPER=1")
 
 from inferna._native.whisper import *  # noqa: E402,F401,F403
-from inferna._native import whisper as _N  # noqa: E402
 
-# Classes
-WhisperContext = _N.WhisperContext
-WhisperContextParams = _N.WhisperContextParams
-WhisperFullParams = _N.WhisperFullParams
-WhisperVadParams = _N.WhisperVadParams
-WhisperTokenData = _N.WhisperTokenData
-WhisperState = _N.WhisperState
-WhisperVadContext = _N.WhisperVadContext
-WhisperVadContextParams = _N.WhisperVadContextParams
-
-# Constant containers
-WHISPER = _N.WHISPER
-WhisperSamplingStrategy = _N.WhisperSamplingStrategy
-WhisperAheadsPreset = _N.WhisperAheadsPreset
-WhisperGretype = _N.WhisperGretype
-
-# Module-level functions
-ggml_backend_load_all = _N.ggml_backend_load_all
-disable_logging = _N.disable_logging
-version = _N.version
-print_system_info = _N.print_system_info
-lang_max_id = _N.lang_max_id
-lang_id = _N.lang_id
-lang_str = _N.lang_str
-lang_str_full = _N.lang_str_full
+# Explicit re-exports of the star import above
+from inferna._native.whisper import (  # noqa: E402
+    WhisperContext as WhisperContext,
+    WhisperContextParams as WhisperContextParams,
+    WhisperFullParams as WhisperFullParams,
+    WhisperVadParams as WhisperVadParams,
+    WhisperTokenData as WhisperTokenData,
+    WhisperState as WhisperState,
+    WhisperVadContext as WhisperVadContext,
+    WhisperVadContextParams as WhisperVadContextParams,
+    WHISPER as WHISPER,
+    WhisperSamplingStrategy as WhisperSamplingStrategy,
+    WhisperAheadsPreset as WhisperAheadsPreset,
+    WhisperGretype as WhisperGretype,
+    ggml_backend_load_all as ggml_backend_load_all,
+    disable_logging as disable_logging,
+    version as version,
+    print_system_info as print_system_info,
+    lang_max_id as lang_max_id,
+    lang_id as lang_id,
+    lang_str as lang_str,
+    lang_str_full as lang_str_full,
+)
 
 # Streaming API (rolling-window real-time transcription).
 from .streaming import StreamSegment, WhisperStreamer, transcribe_stream  # noqa: E402, F401

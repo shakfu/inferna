@@ -4,7 +4,7 @@
 ``api.py``) and ``Chat._apply_template`` (``llama/chat.py``) wrap
 :func:`apply_template`. The ladder:
 
-  1. ``LlamaModel.apply_chat_template``: llama.cpp's jinja engine, as
+  1. ``apply_chat_template`` on a ``core.Model`` or ``LlamaModel``: llama.cpp's jinja engine, as
      llama-server renders. A built-in name (``chatml``, ``llama3``, ...)
      selects ``llama_chat_apply_template``'s fixed formats instead.
   2. On ``TemplateError`` (including a template's own ``raise_exception``),
@@ -16,18 +16,15 @@
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, cast
+from typing import Any, Dict, List, Optional, cast
 
 from .._native.core import TemplateError
-
-if TYPE_CHECKING:
-    from ..llama.llama_cpp import LlamaModel
 
 logger = logging.getLogger(__name__)
 
 
 def apply_template(
-    model: "LlamaModel",
+    model: Any,
     messages: List[Dict[str, Any]],
     template: Optional[str] = None,
     add_generation_prompt: bool = True,
@@ -35,7 +32,7 @@ def apply_template(
     """Render ``messages`` against ``model``'s chat template.
 
     Args:
-        model: Loaded ``LlamaModel``.
+        model: A ``core.Model`` or ``LlamaModel``.
         messages: ``[{"role": ..., "content": ...}, ...]``.
         template: Optional override: a Jinja template string, the name of a
             template stored in the GGUF, or a llama.cpp built-in name
@@ -91,7 +88,7 @@ def _validate(messages: List[Dict[str, Any]]) -> None:
             raise ValueError(f"Message at index {i} missing 'content' key")
 
 
-def get_template(model: "LlamaModel", template_name: Optional[str] = None) -> str:
+def get_template(model: Any, template_name: Optional[str] = None) -> str:
     """Look up the chat template string from a model.
 
     Returns the model's default template when ``template_name`` is None,

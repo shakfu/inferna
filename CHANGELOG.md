@@ -22,11 +22,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ## [Unreleased]
 
-Phases 1 to 4 and steps 5a to 5c of [docs/dev/inferna-restructured.md](docs/dev/inferna-restructured.md). Ports the binding, CLI, build and download fixes of cyllama `1.0.0a1` (section 9). Removes the agent, RAG, integration and server layers (section 8); they remain in [cyllama](https://github.com/shakfu/cyllama). Links the three bindings into one extension (section 5.1). Supports free-threaded CPython (section 7).
+Phases 1 to 8 of [docs/dev/inferna-restructured.md](docs/dev/inferna-restructured.md). Ports the binding, CLI, build and download fixes of cyllama `1.0.0a1` (section 9). Removes the agent, RAG, integration and server layers (section 8); they remain in [cyllama](https://github.com/shakfu/cyllama). Links the three bindings into one extension (section 5.1). Supports free-threaded CPython (section 7).
 
 ### Added
 
-- **`inferna.core`: `Model` and `Session` in C++.** `Session.generate` runs the whole loop without the GIL: prompt-cache reuse, chunked prefill, sampling, stop strings, UTF-8-complete pieces and logprobs. It takes the GIL only to call `on_token`. A `Model` is shared by any number of `Session`s on any threads. `finish_reason` is `stop`, `length` or `cancelled`. `LLM` reports `stop` for every reason, and its prompt cache fails on recurrent models, which `Session` resets instead. `LLM` moves onto `Session` in step 5e.
+- **`inferna.core`: `Model` and `Session` in C++.** `Session.generate` runs the whole loop without the GIL: prompt-cache reuse, chunked prefill, sampling, stop strings, UTF-8-complete pieces and logprobs. It takes the GIL only to call `on_token`. A `Model` is shared by any number of `Session`s on any threads. `finish_reason` is `stop`, `length` or `cancelled`.
 
   ```python
   from inferna import core
@@ -35,7 +35,7 @@ Phases 1 to 4 and steps 5a to 5c of [docs/dev/inferna-restructured.md](docs/dev/
   r.text, r.finish_reason
   ```
 
-- **`Session.stream` and `AsyncSession`.** `stream` runs `generate` on a C++ worker thread and returns a `TokenStream` of pieces. Closing it, leaving a `with` block or dropping it cancels generation and joins the worker before the `Session` is usable again. `AsyncLLM.stream` instead abandons its producer thread when the consumer stops, which keeps generating in the background. `AsyncSession` awaits each piece in the default executor. It raises "in use" on a concurrent call, as `Session` does, rather than queueing on a lock: a queued stream would hold the `Session` until its async generator is finalized.
+- **`Session.stream` and `AsyncSession`.** `stream` runs `generate` on a C++ worker thread and returns a `TokenStream` of pieces. Closing it, leaving a `with` block or dropping it cancels generation and joins the worker before the `Session` is usable again. `AsyncSession` awaits each piece in the default executor. It raises "in use" on a concurrent call, as `Session` does, rather than queueing on a lock: a queued stream would hold the `Session` until its async generator is finalized.
 
 - **Chat templates render with llama.cpp's `common` library, the renderer `llama-server` uses.** It replaces the vendored jinja2 and markupsafe, which are removed. `LlamaModel` and `core.Model` gain `apply_chat_template` and `tts_prompt`, and `inferna.core` gains `render_template` and `TemplateError`. `LLM`, `Chat`, TTS and decision models use them. Each template compiles once. Visible changes:
   - The template's leading BOS is dropped, because tokenizing adds one. Llama 3 chat prompts were decoded with two BOS tokens.
@@ -44,7 +44,25 @@ Phases 1 to 4 and steps 5a to 5c of [docs/dev/inferna-restructured.md](docs/dev/
 
   The static build links `libllama-common.a`; dynamic builds link the `libllama-common` shipped in llama.cpp releases.
 
-- **Free-threaded CPython 3.13t and 3.14t.** The extension declares `Py_MOD_GIL_NOT_USED`, so importing inferna keeps the GIL disabled, and the CPU release builds `cp313t` and `cp314t` wheels. Contexts on one `LlamaModel` decode in parallel on separate threads. GPU wheels stay GIL-only until each backend passes `tests/ft/`. `make test-ft` runs the suite on 3.14t.
+- **`Session.generate_batch` and `core.Embedder`; `BatchGenerator` and `Embedder` run on them.** `generate_batch` decodes up to `n_seq_max` prompts together with one sampler per sequence. `BatchGenerator` shared one sampler, so penalties, grammar and mirostat state crossed between prompts. It also kept the KV cache between calls, decoded all prompts in one batch whatever `batch_size` was, ignored `stop_sequences` and always reported `finish_reason="stop"`. `use_pooling` is now ignored. `core.Embedder` puts several texts in one decode and pools in C++; `Embedder.embed_batch` used to embed one text at a time. A text's vector now varies slightly with the texts that share its decode, because ggml's larger matmuls round differently (measured 1 - cos about 1e-4). A `Session` with `n_seq_max` above `n_batch` raises `ValueError`; llama.cpp aborts on it.
+
+- **`core.Transcriber`: whisper transcription in one call without the GIL.** It returns a `Transcription` of `Segment`s (seconds, text, `no_speech_prob`, optional token timestamps), takes any 1-D float32 buffer, streams segments to `on_segment`, and stops on `cancel()` from another thread. `offset` and `duration` cut the audio before decoding: whisper's own `duration_ms` still decoded the whole first 30 s window, so `duration=3` on an 11 s clip returned all 11 s.
+
+  ```python
+  from inferna import core
+  r = core.Transcriber("ggml-base.en.bin").transcribe(samples, language="en")
+  r.text, r.segments[0].start
+  ```
+
+- **`SDContext.set_progress_callback` and `set_log_callback`.** sd's progress and log hooks are process-wide, so two contexts generating on two threads received each other's events. They now dispatch to the context generating on the calling thread, else to the module-level callback. A hook is installed only while some callback is set, because an installed hook replaces sd's console progress bar and log output. The plan's `ImageGenerator` is `SDContext`, which already owns the `sd_ctx_t`, guards concurrent use and releases the GIL; no second class wraps it.
+
+- **Array returns are owning `memoryview`s.** `LlamaContext.get_logits*` and `get_embeddings*`, mtmd output embeddings, `core.Embedder.embed`, whisper logits, language probabilities and VAD probabilities return float32 memoryviews; `SDImage.data` returns uint8 (height, width, channels). They index like the lists they replace and pass to `numpy.asarray` or `torch.frombuffer` without a copy. Whisper's three returns were numpy arrays, so they failed without numpy. A memoryview over the plan's framework-free `nb::ndarray`, because that object has no `len` or indexing; DLPack is the cost. `LLM.embed` and `Embedder` still return lists.
+
+- **Type stubs for `inferna._native`**, generated by nanobind's stubgen (`make stubs`) and checked against the build in PR CI (`make check-stubs`). mypy now reads them; the package ships `py.typed`.
+
+- **Free-threaded CUDA wheels** (`build-gpu-wheels-ft.yml`, `cp313t`/`cp314t`). A backend is added only after `tests/ft` passes on its hardware, which CI runners lack; CUDA passed on an RTX 4060. The record and the procedure: [docs/dev/ft-gpu.md](docs/dev/ft-gpu.md).
+
+- **Free-threaded CPython 3.13t and 3.14t.** The extension declares `Py_MOD_GIL_NOT_USED`, so importing inferna keeps the GIL disabled, and the CPU release builds `cp313t` and `cp314t` wheels. Contexts on one `LlamaModel` decode in parallel on separate threads. Other GPU backends stay GIL-only until they pass `tests/ft/` on their hardware; CUDA has (above). `make test-ft` runs the suite on 3.14t.
 
 - **The low-level llama bindings raise on concurrent use.** `LlamaContext`, `LlamaSampler`, `LlamaBatch`, `LlamaBatchExt`, the `Mtmd*` objects and sd's `Upscaler` raise `RuntimeError` when a second thread, or a callback such as a custom sampler's `apply()`, calls one while a native call runs. Before, they had no guard: `close()` during a `decode()` on another thread freed the context under it, also on a GIL build. The guard is a C++ flag held across the GIL release. `nb::lock_self()` would not hold: a free-threaded critical section is suspended while the thread is detached. Details: [docs/dev/runtime-guard.md](docs/dev/runtime-guard.md#native-guards-and-free-threading).
 
@@ -65,6 +83,12 @@ Phases 1 to 4 and steps 5a to 5c of [docs/dev/inferna-restructured.md](docs/dev/
 - **Archive extraction in `manage.py` refuses escaping members.** The string-prefix check accepted a sibling such as `dest_evil/` for `dest/`, and symlinks were not checked; tar extraction now also uses `filter="data"`.
 
 ### Fixed
+
+- **`DecisionModel` reserved logits for every prompt token.** Embedding-read types (laya, kev, lfm2-d1-omni) marked the whole prompt as output, so llama.cpp sized the compute buffer for `n_ctx` rows of `n_vocab` floats: 4072 MiB for kev at `n_ctx=4096`, which failed to allocate on an 8 GB GPU. Only the option markers and the last token are outputs now; kev's buffer is 624 MiB.
+
+- **`opt_init(optimizer="adamw")` accepted CPU-resident weights on CUDA.** With `n_gpu_layers=0`, or layers split across CPU and GPU, llama.cpp puts CPU weights in pinned `CUDA_Host` buffers, whose buffer type names CUDA0 as its device. The guard took that as the device, but a discrete GPU cannot step those buffers, so the step ran on the CPU against copies of m/v and dropped momentum. The guard now checks the device the scheduler would run the step on.
+
+- **Found by type-checking against the new stubs.** `sd.list_devices()` returned a 1-tuple for a device line without a tab. A closed `WhisperStreamer` raised `AttributeError` on `None`; it raises `RuntimeError`. `AsyncSession.generate` could return `None`; it raises. `manage.py`'s benchmark called `LlamaModel.token_is_eog` and `LlamaModel.tokenize`, which do not exist.
 
 - **Inputs that aborted or segfaulted the interpreter now raise.**
   - `LlamaContext.decode`/`encode` raise `ValueError` for a batch over `n_batch`, or over `n_ubatch` when attention is non-causal or the call is an encode. llama.cpp `GGML_ASSERT`s both.
@@ -125,6 +149,15 @@ Phases 1 to 4 and steps 5a to 5c of [docs/dev/inferna-restructured.md](docs/dev/
 - **`inferna sd` flags that did nothing.** `--skip-layer-start`, `--skip-layer-end`, `--guidance` and `--img-cfg-scale` were parsed and never used.
 
 ### Changed
+
+- **`LLM` and `AsyncLLM` run on `core.Session`, `TokenStream` and `core.Embedder`.** `GenerationConfig`, `Response` and the method signatures are unchanged. What differs:
+  - `LLM.model` is a `core.Model`, and `LLM.vocab` is gone; use `llm.model.tokenize` and `detokenize`. `load_lora` returns a `core.LoraAdapter` (`Model.load_lora`, `Session.set_loras`).
+  - `finish_reason` is `stop`, `length` or `cancelled`; it was always `stop`. `stats.generated_tokens` counts sampled tokens instead of re-tokenizing the text, and `prompt_time` and `generation_time` are filled.
+  - The prompt cache resets on recurrent models, where trimming the KV failed.
+  - An empty string in `stop_sequences` is ignored.
+  - `apply_chat_template` and `get_chat_template` load the model with `vocab_only`, so no weights are read.
+
+  Fixed with it: an `LLM` stream dropped before its first chunk held the LLM's lock forever, since a generator's `finally` never runs before it starts. `AsyncLLM.stream` left its producer thread generating after `break`, a timeout or task cancellation, and held the instance until the async generator was finalized. Both now cancel generation and free the instance at once. Cancelling a task awaiting `AsyncLLM.__call__` cancels its generation.
 
 - **One extension, `inferna._native`, with `llama`, `whisper` and `sd` submodules.** It replaces `inferna.llama._llama_native`, `inferna.whisper._whisper_native` and `inferna.sd._sd_native`. The public modules (`inferna.llama.llama_cpp`, `inferna.whisper.whisper_cpp`, `inferna.sd.stable_diffusion`) are unchanged. In static builds each extension linked its own copy of ggml, so a process using llama and whisper held two backend registries and two log states. Now ggml is linked once. Logging is shared as a result: `llama_log_set` and `whisper_log_set` both set ggml's one log callback, so `inferna.whisper.disable_logging()` also silences ggml output from llama. A build without whisper or sd raises `ImportError` naming `WITH_WHISPER` or `WITH_STABLEDIFFUSION`. The C++ sources moved to `src/inferna/_native/`.
 

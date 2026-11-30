@@ -101,6 +101,7 @@ remake: reset build test
 # =============================================================================
 # Wheel and distribution
 # =============================================================================
+.PHONY: stubs check-stubs
 .PHONY: wheel wheel-abi3 wheel-check dist build-wheel publish publish-test check
 
 wheel: $(LIBLAMMA)
@@ -158,6 +159,13 @@ FT_ENV := UV_PROJECT_ENVIRONMENT=.venv-ft
 test-ft:
 	@$(FT_ENV) uv sync --python 3.14t --no-editable --reinstall-package inferna
 	@$(FT_ENV) uv run --python 3.14t --no-sync pytest -o pythonpath=tests
+
+# Type stubs for inferna._native, from the installed build (scripts/gen_stubs.py).
+stubs:
+	@uv run python scripts/gen_stubs.py
+
+check-stubs:
+	@uv run python scripts/gen_stubs.py --check
 
 test-durations:
 	@uv run pytest --durations=50 --durations-min=1.0

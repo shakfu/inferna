@@ -41,8 +41,6 @@ Async Example:
 """
 
 import asyncio
-import heapq
-import math
 import signal
 import threading
 from typing import (
@@ -78,7 +76,6 @@ from .defaults import (
     DEFAULT_MIROSTAT,
     DEFAULT_MIROSTAT_TAU,
     DEFAULT_MIROSTAT_ETA,
-    DEFAULT_MIROSTAT_M,
     DEFAULT_TYPICAL_P,
     DEFAULT_TYPICAL_MIN_KEEP,
     DEFAULT_XTC_PROBABILITY,
@@ -101,21 +98,12 @@ from ._internal.chat_template import (
     get_template as _get_chat_template,
 )
 from ._internal.structured import CompiledResponseFormat, compile_response_format
+from . import core
+from .core import LoraAdapter
 from .llama.llama_cpp import (
-    LlamaAdapterLora,
-    LlamaBatch,
     LlamaChatMessage,  # noqa: F401  -- re-exported for backwards compat
-    LlamaModel,
-    LlamaContext,
-    LlamaModelParams,
-    LlamaContextParams,
-    LlamaSampler,
-    LlamaSamplerChainParams,
-    llama_batch_get_one,
-    ggml_backend_load_all,
     disable_logging,
 )
-from .llama.token_decoder import TokenDecoder
 
 
 @dataclass
@@ -610,33 +598,22 @@ class _SigintHandle:
 
 class LLM:
     """
-    High-level LLM interface with model caching and convenient API.
+    High-level LLM interface over ``inferna.core``.
 
-    This class manages model lifecycle and provides simple methods for
-    text generation with streaming support. It supports context reuse
-    for improved performance when the context size doesn't change.
+    Holds one ``core.Model`` and creates a ``core.Session`` on demand, sized
+    to ``config.n_ctx`` or, when that is None, to prompt plus ``max_tokens``.
+    The session is reused while it is large enough, so a follow-up prompt
+    sharing a prefix with the previous turn reuses its KV.
 
-    Resource Management:
-        The LLM class manages GPU memory and contexts. For proper cleanup:
-        - Use as a context manager: `with LLM(...) as llm:`
-        - Call `llm.close()` explicitly when done
-        - Or let Python's garbage collector handle it via `__del__`
+    One caller at a time: a concurrent call from another thread raises
+    RuntimeError. Use one LLM per thread, or share one ``core.Model``
+    between per-thread ``core.Session`` objects.
 
     Example:
-        >>> # Simple usage with direct parameters
         >>> with LLM("models/llama.gguf", temperature=0.9, max_tokens=100) as llm:
-        >>>     response = llm("What is Python?")
-        >>>     print(response)
-        >>>
-        >>> # Streaming output
-        >>> with LLM("models/llama.gguf") as llm:
+        >>>     print(llm("What is Python?"))
         >>>     for chunk in llm("Tell me a joke", stream=True):
         >>>         print(chunk, end="")
-        >>>
-        >>> # With explicit GenerationConfig (for reuse or complex configs)
-        >>> config = GenerationConfig(temperature=0.9, max_tokens=100)
-        >>> with LLM("models/llama.gguf", config=config) as llm:
-        >>>     response = llm("Hello!")
     """
 
     def __init__(
@@ -647,251 +624,107 @@ class LLM:
         **kwargs: Any,
     ) -> None:
         """
-        Initialize generator with a model.
+        Load a model.
 
         Args:
             model_path: Path to GGUF model file
             config: Generation configuration (uses defaults if None)
-            verbose: Print detailed information during generation
-            **kwargs: Per-field overrides on top of ``config``.
-                Merge semantics are a **shallow per-field override**:
-                kwargs replace matching fields on a copy of ``config``,
-                fields not named in kwargs keep their value from
-                ``config``. The original ``config`` instance is not
-                mutated. If ``config`` is ``None`` and kwargs are
-                provided, kwargs initialize a fresh ``GenerationConfig``
-                directly (so kwargs alone work as a config shorthand).
-                Each kwarg name must be a valid ``GenerationConfig``
-                field; unknown names raise ``TypeError`` from the
-                dataclass constructor.
+            verbose: Print detailed information and keep llama.cpp logging
+            **kwargs: Per-field overrides on a copy of ``config``. Unknown
+                names raise ``TypeError`` from the dataclass constructor.
 
         Example:
-            >>> # Direct parameters (recommended for simple cases) --
-            >>> # kwargs alone construct a GenerationConfig.
             >>> llm = LLM("model.gguf", temperature=0.9, max_tokens=100)
-            >>>
-            >>> # Explicit config
-            >>> config = GenerationConfig(temperature=0.9)
-            >>> llm = LLM("model.gguf", config=config)
-            >>>
-            >>> # Config with overrides
-            >>> llm = LLM("model.gguf", config=config, temperature=0.5)
+            >>> llm = LLM("model.gguf", config=GenerationConfig(temperature=0.9), temperature=0.5)
         """
         self.model_path = model_path
         self.verbose = verbose
         self._closed = False
         self._last_stream_stats: Optional[GenerationStats] = None
-
-        # Concurrent-use guard for the underlying llama.cpp context.
-        # llama_context is not thread-safe and we release the GIL during
-        # native generation calls, so two Python threads sharing one LLM
-        # can race inside C++ code and corrupt KV cache, sampler, or
-        # batch state. We protect every native-touching public method
-        # with a non-blocking acquire of this lock: a second concurrent
-        # caller fails fast with a clear RuntimeError instead of silently
-        # corrupting state.
-        #
-        # This is intentionally a contention check, NOT a thread-id
-        # check: legitimate sequential ownership transfer between threads
-        # (e.g. asyncio.to_thread, ThreadPoolExecutor.submit) must keep
-        # working, since there is no concurrent access in those patterns.
-        # close()/__del__ are intentionally NOT guarded because the
-        # garbage collector may run them on any thread.
+        # Non-blocking contention check, not a thread-id check: sequential
+        # hand-off between threads (asyncio.to_thread) keeps working.
         self._busy_lock = threading.Lock()
-
-        # Cancellation signal for in-flight generations. ``cancel()`` sets
-        # this; ``_generate_stream`` polls it between tokens and breaks out.
-        # The same signal is mirrored to the underlying LlamaContext as a
-        # C-level bint so ggml's abort callback can short-circuit a
-        # long-running ``llama_decode`` (e.g. during prompt prefill on a
-        # large context) without waiting for the next token boundary.
         self._cancel_event = threading.Event()
+        self._session: Optional[Any] = None
+        self._ctx_size = 0
+        self._loras: List[Tuple[LoraAdapter, float]] = []
+        self._embedder: Optional[Any] = None
+        self._embed_key: Optional[Tuple[str, bool]] = None
+        self._embed_n_ctx = 0
 
-        from .utils.validation import validate_gguf_file
-
-        # Surface clear, typed errors (FileNotFoundError, IsADirectoryError,
-        # PermissionError, ValueError) for the common bad-input cases before
-        # llama.cpp gets a chance to fail with a NULL pointer or segfault
-        # inside its GGUF parser. validate_gguf_file checks magic, version,
-        # and tensor/kv counts.
-        validate_gguf_file(model_path, kind="GGUF model")
-
-        # Build config: start with provided config or defaults, then apply kwargs
         if config is None:
-            if kwargs:
-                self.config = GenerationConfig(**kwargs)
-            else:
-                self.config = GenerationConfig()
+            self.config = GenerationConfig(**kwargs)
+        elif kwargs:
+            self.config = GenerationConfig(**{**config.to_dict(), **kwargs})
         else:
-            if kwargs:
-                # Create a copy of config with kwargs overrides
-                config_dict = config.to_dict()
-                config_dict.update(kwargs)
-                self.config = GenerationConfig(**config_dict)
-            else:
-                self.config = config
+            self.config = config
 
-        # Disable llama.cpp logging unless verbose mode is enabled
         if not verbose:
             disable_logging()
-
-        # Load backends
-        ggml_backend_load_all()
-
-        # Initialize model
-        model_params = LlamaModelParams()
-        model_params.n_gpu_layers = self.config.n_gpu_layers
-        model_params.main_gpu = self.config.main_gpu
-        model_params.split_mode = self.config.split_mode
-        if self.config.tensor_split is not None:
-            model_params.tensor_split = self.config.tensor_split
-
-        if self.verbose:
+        cfg = self.config
+        if verbose:
             print(f"Loading model: {model_path}")
-            gpu_info = (
-                f"GPU config: n_gpu_layers={self.config.n_gpu_layers}, "
-                f"main_gpu={self.config.main_gpu}, split_mode={self.config.split_mode}"
-            )
-            if self.config.tensor_split:
-                gpu_info += f", tensor_split={self.config.tensor_split}"
-            print(gpu_info)
-
-        self.model = LlamaModel(model_path, model_params)
-        self.vocab = self.model.get_vocab()
-
-        if self.verbose:
-            print(f"Model loaded: {self.model.n_params} parameters")
-            print(f"Vocabulary size: {self.vocab.n_vocab}")
-
-        # Context will be created on-demand and cached when possible
-        self._ctx: Optional[LlamaContext] = None
-        self._ctx_size: int = 0  # Track current context size for reuse decisions
-        self._sampler: Optional[LlamaSampler] = None
-
-        # Token ids currently resident in seq 0 of the live context's KV
-        # cache, in order. Maintained across calls so a follow-up prompt
-        # that shares a prefix with the previous (prompt + generated)
-        # turn can skip the redundant prefill: ``_generate_stream``
-        # computes the longest common prefix, drops the divergent tail
-        # via ``ctx.memory_seq_rm(0, overlap, -1)``, and prefills only
-        # the suffix. Cleared on ``reset_context``, on context
-        # recreation (size grew), on close, and whenever LoRA state
-        # changes (a different adapter set produces different KV).
-        self._kv_seq_tokens: List[int] = []
-
-        # LoRA adapters currently applied to the generation context. The list
-        # is the source of truth across context recreations: ``_ensure_context``
-        # re-applies it after constructing a fresh ``LlamaContext`` so a LoRA
-        # loaded with ``load_lora`` survives ``reset_context()`` and the
-        # automatic resize that fires when ``required_ctx > self._ctx_size``.
-        # Each entry is ``(adapter_handle, scale)``; the model owns the
-        # adapter's underlying memory (see LlamaModel.lora_adapter_init).
-        self._loras: List[tuple[LlamaAdapterLora, float]] = []
-
-        # Embedding context (separate from the generation context because
-        # llama.cpp's embeddings flag is set at context creation and a
-        # generation context's KV state would interfere with embedding output).
-        # Lazily constructed on the first ``embed()`` call and reused for
-        # subsequent calls.
-        self._embed_ctx: Optional[LlamaContext] = None
-        self._embed_n_ctx: int = 0
+        self.model = core.Model(
+            model_path,
+            n_gpu_layers=cfg.n_gpu_layers,
+            main_gpu=cfg.main_gpu,
+            split_mode=cfg.split_mode,
+            tensor_split=[float(v) for v in cfg.tensor_split or []],
+        )
+        if verbose:
+            print(f"Model loaded: {self.model.n_params} parameters, vocabulary {self.model.n_vocab}")
 
     def __enter__(self) -> "LLM":
-        """Context manager entry."""
         return self
 
     def __exit__(self, exc_type: object, exc_val: object, exc_tb: object) -> None:
-        """Context manager exit - ensures cleanup."""
         self.close()
 
     def __del__(self) -> None:
-        """Destructor - cleanup resources if not already done."""
         if not getattr(self, "_closed", True):
             try:
                 self.close()
             except Exception:
-                # `__del__` may run during interpreter shutdown when even
-                # `logger` may have been torn down -- guard the report
-                # itself so cleanup never crashes the process. Failures
-                # in close() are still surfaced when shutdown is normal.
-                try:
-                    import traceback
-
-                    traceback.print_exc()
-                except Exception:
-                    pass
+                pass
 
     def close(self) -> None:
-        """
-        Explicitly release resources (context, sampler).
+        """Free the session, the embedder and the LoRA apply-list. The model stays loaded.
 
-        This method frees the context and sampler to release GPU memory.
-        The model remains loaded for potential reuse. Call this when you're
-        done with generation or want to free memory.
-
-        After calling close(), the LLM instance can still be used - new
-        contexts will be created as needed.
+        The instance stays usable: the next call creates a new session.
         """
         if getattr(self, "_closed", True):
             return
-
-        if getattr(self, "verbose", False):
-            print("Closing LLM resources")
-
-        # Release context and sampler (use getattr for safety in __del__)
-        if getattr(self, "_ctx", None) is not None:
-            self._ctx = None
-            self._ctx_size = 0
-        # Drop the prompt-cache shadow with the context that owned the KV.
-        if getattr(self, "_kv_seq_tokens", None):
-            self._kv_seq_tokens = []
-
-        if getattr(self, "_sampler", None) is not None:
-            self._sampler = None
-
-        # Drop the embedding context (constructed lazily by embed()). The
-        # underlying llama_context owns no shared state with the generation
-        # context, so dropping it just frees the embedding-mode KV cache.
-        if getattr(self, "_embed_ctx", None) is not None:
-            self._embed_ctx = None
-            self._embed_n_ctx = 0
-
-        # Drop adapter handles. The model owns each adapter's memory, so
-        # dropping our references just clears the apply-list; the next
-        # generation context to come up will start with no adapters
-        # attached, matching the freshly-loaded-LLM contract.
-        if getattr(self, "_loras", None):
-            self._loras = []
-
+        self._drop_session()
+        self._drop_embedder()
+        self._loras = []
         self._closed = True
 
+    def _drop_session(self) -> None:
+        session, self._session, self._ctx_size = getattr(self, "_session", None), None, 0
+        if session is not None:
+            try:
+                session.close()
+            except RuntimeError:
+                pass  # a live stream holds it; it is freed when the stream is
+
+    def _drop_embedder(self) -> None:
+        emb, self._embedder, self._embed_key, self._embed_n_ctx = getattr(self, "_embedder", None), None, None, 0
+        if emb is not None:
+            try:
+                emb.close()
+            except RuntimeError:
+                pass
+
     def cancel(self) -> None:
-        """
-        Request cancellation of an in-flight generation.
+        """Stop an in-flight generation from any thread, mid-decode included.
 
-        Safe to call from any thread. Has effect at two layers:
-
-        - Between tokens: ``_generate_stream`` polls a ``threading.Event``
-          each iteration and exits cleanly when set. This stops generation
-          within ~1 token of latency (typically a few milliseconds).
-        - Mid-decode: the underlying llama_context has a nogil
-          ggml_abort_callback installed that reads a C-level flag. Setting
-          it causes ``llama_decode`` to abort the current batch -- this
-          matters when prefilling a long prompt, where one ``decode`` call
-          can take seconds before the next token-boundary check fires.
-
-        The flag is automatically cleared at the start of the next
-        generation, so it is safe to call ``cancel()`` even when no
-        generation is currently running -- the request will not "carry
-        over" to the next call.
-
-        No-op if no context exists yet (cancellation only matters during
-        generation, and generation always creates a context first).
+        The call returns what was produced, with ``finish_reason`` "cancelled".
+        The request is cleared when the next generation starts.
         """
         self._cancel_event.set()
-        ctx = getattr(self, "_ctx", None)
-        if ctx is not None:
-            ctx.cancel = True
+        session = self._session
+        if session is not None:
+            session.cancel()
 
     @property
     def cancel_requested(self) -> bool:
@@ -899,55 +732,21 @@ class LLM:
         return self._cancel_event.is_set()
 
     def install_sigint_handler(self) -> _SigintHandle:
-        """
-        Install a SIGINT (Ctrl-C) handler that calls ``self.cancel()``.
+        """Install a SIGINT handler that calls ``self.cancel()``; main thread only.
 
-        Useful for CLI scripts: Ctrl-C will interrupt generation cleanly
-        — including during a long ``llama_decode`` (prompt prefill) where
-        the default ``KeyboardInterrupt`` mechanism would otherwise be
-        delayed until the C call returns. The generator exits via the
-        normal cancellation path and returns whatever was produced so
-        far; no exception propagates from the handler itself.
+        Returns:
+            A handle that restores the previous handler on ``__exit__`` or ``.restore()``.
 
-        Must be called from the main Python thread (``signal.signal``
-        restriction). The previous SIGINT handler is saved and can be
-        restored by calling ``.restore()`` on the returned object, or by
-        using it as a context manager.
-
-        Note: this library normally avoids touching signal handlers --
-        installing one is opt-in for callers who explicitly want this
-        behavior. Multiple installations stack; restore them in reverse
-        order (last-installed-first-restored).
-
-        Example (context manager)::
+        Example::
 
             with llm.install_sigint_handler():
                 for chunk in llm("Long prompt", stream=True):
                     print(chunk, end="", flush=True)
-
-        Example (imperative)::
-
-            handle = llm.install_sigint_handler()
-            try:
-                response = llm("Prompt")
-            finally:
-                handle.restore()
-
-        Returns:
-            A ``_SigintHandle`` that restores the previous handler on
-            ``__exit__`` or ``.restore()``.
         """
         previous = signal.signal(signal.SIGINT, lambda *_: self.cancel())
         return _SigintHandle(previous)
 
     def _try_acquire_busy(self) -> None:
-        """Acquire the busy-lock or raise on contention.
-
-        Non-blocking: if another thread is currently inside a guarded
-        method, we raise immediately rather than serialize behind it.
-        Serializing would hide the bug; raising lets the caller see that
-        their concurrent-use pattern is unsafe and fix it.
-        """
         if not self._busy_lock.acquire(blocking=False):
             raise RuntimeError(
                 "LLM is currently being used by another thread. llama.cpp "
@@ -955,115 +754,61 @@ class LLM:
                 "instead of sharing a single instance across threads."
             )
 
-    def _stream_with_busy_release(self, gen: Iterator[str]) -> Iterator[str]:
-        """Wrap a streaming generator so the busy lock is released when
-        the stream is exhausted, closed, or garbage collected.
-
-        Generator ``finally`` blocks run on every termination path
-        (StopIteration, exception, .close(), gc), so the lock is
-        guaranteed to be released even if the caller drops the iterator
-        without consuming it.
-        """
-        try:
-            yield from gen
-        finally:
-            try:
-                self._busy_lock.release()
-            except RuntimeError:
-                # Lock already released — defensive, should not happen.
-                pass
-
     def reset_context(self) -> None:
-        """
-        Force recreation of context on next generation.
-
-        This clears the KV cache and ensures a fresh context is created.
-        Useful when you want to start a completely new conversation without
-        any prior context.
-        """
+        """Drop the session, so the next generation starts with an empty KV cache."""
         self._try_acquire_busy()
         try:
-            if self._ctx is not None:
-                if self.verbose:
-                    print("Resetting context")
-                self._ctx = None
-                self._ctx_size = 0
-            # Drop the prompt-cache shadow: the next generation should
-            # see no prefix overlap and prefill from scratch.
-            self._kv_seq_tokens = []
+            self._drop_session()
         finally:
             self._busy_lock.release()
 
+    @property
+    def _kv_seq_tokens(self) -> List[int]:
+        """Tokens whose KV the next generation can reuse."""
+        return list(self._session.cached_tokens) if self._session is not None else []
+
     # ------------------------------------------------------------------
-    # LoRA adapter management
+    # LoRA adapters
     # ------------------------------------------------------------------
 
-    def load_lora(self, path: str, scale: float = 1.0) -> LlamaAdapterLora:
-        """Load a LoRA adapter and apply it to the generation context.
+    def load_lora(self, path: str, scale: float = 1.0) -> LoraAdapter:
+        """Load a LoRA adapter and apply it with ``scale``.
 
-        The adapter is loaded against ``self.model`` (so it must have been
-        trained on a compatible base) and then applied to the live context
-        with the given ``scale``. If the context has not been created yet,
-        the adapter is recorded and applied automatically when the first
-        generation triggers ``_ensure_context``.
-
-        Args:
-            path: Filesystem path to a GGUF LoRA adapter.
-            scale: Adapter strength. ``1.0`` applies the adapter at full
-                weight, ``0.0`` disables it (useful for keeping it loaded
-                but inactive), negative values subtract.
-
-        Returns:
-            The ``LlamaAdapterLora`` handle. Pass it back to
-            :meth:`unload_lora` to remove this specific adapter, or call
-            :meth:`clear_loras` to remove all of them.
+        The apply-list survives ``reset_context()`` and session resizes.
 
         Raises:
-            FileNotFoundError: If ``path`` does not exist.
-            ValueError: If the adapter fails to load (e.g. wrong base
-                model, malformed file).
+            FileNotFoundError: ``path`` does not exist.
+            ValueError: the adapter fails to load, e.g. for another base model.
         """
-        adapter = self.model.lora_adapter_init(path)
+        adapter = self.model.load_lora(path)
         self._loras.append((adapter, scale))
-        if self._ctx is not None:
-            self._apply_loras_to(self._ctx)
-        if self.verbose:
-            print(f"Loaded LoRA: {path} (scale={scale})")
+        self._apply_loras()
         return adapter
 
-    def unload_lora(self, adapter: LlamaAdapterLora) -> None:
-        """Remove a previously loaded LoRA adapter.
-
-        The adapter is dropped from the apply-list and the change is
-        pushed to the live context (if any). The adapter handle remains
-        valid -- the model still owns it -- so callers can re-apply it
-        later via ``load_lora`` (which will re-load from disk; for now
-        the handle itself is not re-attachable without a fresh load).
-
-        Args:
-            adapter: A handle previously returned from :meth:`load_lora`.
+    def unload_lora(self, adapter: LoraAdapter) -> None:
+        """Remove an adapter returned by :meth:`load_lora`.
 
         Raises:
-            ValueError: If ``adapter`` is not currently applied.
+            ValueError: ``adapter`` is not applied.
         """
-        before = len(self._loras)
-        self._loras = [(a, s) for (a, s) in self._loras if a is not adapter]
-        if len(self._loras) == before:
+        kept = [(a, s) for (a, s) in self._loras if a is not adapter]
+        if len(kept) == len(self._loras):
             raise ValueError("unload_lora: adapter is not currently applied")
-        if self._ctx is not None:
-            self._apply_loras_to(self._ctx)
+        self._loras = kept
+        self._apply_loras()
 
     def clear_loras(self) -> None:
-        """Remove all LoRA adapters from the generation context."""
-        if not self._loras and self._ctx is None:
-            return
+        """Remove every LoRA adapter."""
         self._loras = []
-        if self._ctx is not None:
-            self._apply_loras_to(self._ctx)
+        self._apply_loras()
 
-    def list_loras(self) -> List[tuple[LlamaAdapterLora, float]]:
-        """Return a copy of the (adapter, scale) list currently applied."""
+    def list_loras(self) -> List[Tuple[LoraAdapter, float]]:
+        """A copy of the applied (adapter, scale) list."""
         return list(self._loras)
+
+    def _apply_loras(self) -> None:
+        if self._session is not None:
+            self._session.set_loras(self._loras)
 
     # ------------------------------------------------------------------
     # Embeddings
@@ -1075,354 +820,107 @@ class LLM:
         pooling: str = "mean",
         normalize: bool = True,
     ) -> Union[List[float], List[List[float]]]:
-        """Compute an embedding for one or more strings.
-
-        Constructs a sibling embedding context (separate from the
-        generation context, since llama.cpp's embeddings flag is set at
-        context creation and a generation context's KV state would
-        interfere with embedding output). The embedding context is
-        cached on the instance and reused across calls.
-
-        Pooling is performed in Python over the per-token hidden states
-        returned by ``llama_get_embeddings``. This matches the strategy
-        in :class:`inferna.embedder.Embedder` and avoids relying on
-        llama.cpp's internal pooling, which has historically been
-        unreliable for some generative-model architectures used in
-        embedding mode.
+        """Embed one string or a list of strings with a ``core.Embedder``.
 
         Args:
-            text: A single string or a list of strings.
-            pooling: One of ``"mean"``, ``"cls"``, ``"last"``. ``"mean"``
-                averages over all tokens (the standard choice for
-                BERT-style embedding models like BGE/Snowflake);
-                ``"cls"`` uses the first token's hidden state;
-                ``"last"`` uses the last token's hidden state (often
-                preferred for decoder-only models).
-            normalize: If ``True`` (default), L2-normalize each output
-                vector. Cosine similarity collapses to a dot product
-                under L2-normal vectors, which is what most vector
-                stores expect.
+            text: A string or a list of strings.
+            pooling: ``"mean"``, ``"cls"`` (first token) or ``"last"`` (last token).
+            normalize: L2-normalize each vector.
 
         Returns:
-            A single ``list[float]`` if ``text`` is a string, or a
-            ``list[list[float]]`` if ``text`` is a list. The dimension
-            matches ``self.model.n_embd``.
+            One ``list[float]`` for a string, else one per string. Texts that
+            tokenize to nothing give zero vectors; texts longer than the
+            model's training context are truncated.
 
         Raises:
-            ValueError: If ``pooling`` is not one of the supported
-                strategies.
+            ValueError: an unknown ``pooling``.
         """
-        if isinstance(text, str):
-            single = True
-            texts: List[str] = [text]
-        else:
-            single = False
-            texts = list(text)
-        if not texts:
-            return []
-
         if pooling not in ("mean", "cls", "last"):
             raise ValueError(f"Invalid pooling type: {pooling!r}. Must be one of: 'mean', 'cls', 'last'")
+        single = isinstance(text, str)
+        texts = [text] if isinstance(text, str) else list(text)
+        if not texts:
+            return []
+        self._try_acquire_busy()
+        try:
+            lengths = [len(self.model.tokenize(t, add_special=True, parse_special=False)) for t in texts]
+            emb = self._ensure_embedder(min(max(lengths), self.model.n_ctx_train), pooling, normalize)
+            idx = [i for i, n in enumerate(lengths) if n > 0]
+            zero = [0.0] * self.model.n_embd
+            out: List[List[float]] = [zero] * len(texts)
+            for i, vec in zip(idx, emb.embed([texts[i] for i in idx])):
+                out[i] = vec.tolist()
+        finally:
+            self._busy_lock.release()
+        return out[0] if single else out
 
-        # Tokenise upfront so we can size the embedding context to the
-        # longest input. ``add_special=True`` matches Embedder; embedding
-        # models (BGE etc.) expect the [CLS] / [BOS] token.
-        tokenised = [self.vocab.tokenize(t, add_special=True, parse_special=False) for t in texts]
-        max_tokens = max((len(toks) for toks in tokenised), default=1)
-        # Cap at the model's training context so we don't ask for more
-        # than the model can encode.
-        n_ctx_train = self.model.n_ctx_train
-        if max_tokens > n_ctx_train:
-            for i, toks in enumerate(tokenised):
-                if len(toks) > n_ctx_train:
-                    tokenised[i] = toks[:n_ctx_train]
-            max_tokens = n_ctx_train
+    def _ensure_embedder(self, n_tokens: int, pooling: str, normalize: bool) -> Any:
+        self._closed = False
+        key = (pooling, normalize)
+        if self._embedder is not None and self._embed_key == key and self._embed_n_ctx >= n_tokens:
+            return self._embedder
+        n_ctx = max(n_tokens, self._embed_n_ctx if self._embed_key == key else 0, 32)
+        self._drop_embedder()
+        self._embedder = core.Embedder(
+            self.model,
+            n_ctx=n_ctx,
+            n_batch=n_ctx,
+            n_threads=self.config.n_threads,
+            pooling=pooling,
+            normalize=normalize,
+        )
+        self._embed_key, self._embed_n_ctx = key, n_ctx
+        return self._embedder
 
-        ctx = self._ensure_embed_context(max_tokens)
-        n_embd = self.model.n_embd
+    # ------------------------------------------------------------------
+    # Generation
+    # ------------------------------------------------------------------
 
-        results: List[List[float]] = []
-        for tokens in tokenised:
-            if not tokens:
-                # Empty input → empty embedding. Skip the decode rather
-                # than feeding a zero-token batch (which llama.cpp rejects).
-                results.append([0.0] * n_embd)
-                continue
-            n_tokens = len(tokens)
-            ctx.kv_cache_clear()
-
-            # Mark every token for output so per-token hidden states are
-            # available for pooling. ``embd=0`` because we're feeding token
-            # ids, not pre-computed embeddings.
-            batch = LlamaBatch(n_tokens=n_tokens, embd=0, n_seq_max=1)
-            for pos, tok in enumerate(tokens):
-                batch.add(tok, pos, [0], True)
-            ctx.decode(batch)
-
-            raw = ctx.get_embeddings()
-            # ``get_embeddings`` returns a flat list sized
-            # ``n_tokens * n_embd``; defensively recompute in case the
-            # tokeniser stripped tokens.
-            actual_tokens = len(raw) // n_embd if n_embd else 0
-            if actual_tokens == 0:
-                results.append([0.0] * n_embd)
-                continue
-
-            if pooling == "mean":
-                pooled = [0.0] * n_embd
-                for t in range(actual_tokens):
-                    base = t * n_embd
-                    for i in range(n_embd):
-                        pooled[i] += raw[base + i]
-                inv = 1.0 / actual_tokens
-                pooled = [v * inv for v in pooled]
-            elif pooling == "cls":
-                pooled = list(raw[:n_embd])
-            else:  # "last"
-                base = (actual_tokens - 1) * n_embd
-                pooled = list(raw[base : base + n_embd])
-
-            if normalize:
-                norm_sq = sum(v * v for v in pooled)
-                if norm_sq > 0.0:
-                    inv = norm_sq**-0.5
-                    pooled = [v * inv for v in pooled]
-            results.append(pooled)
-
-        return results[0] if single else results
-
-    def _ensure_embed_context(self, required_tokens: int) -> LlamaContext:
-        """Lazily construct (or resize) the embedding context."""
-        if self._embed_ctx is not None and self._embed_n_ctx >= required_tokens:
-            return self._embed_ctx
-
-        if self.verbose and self._embed_ctx is not None:
-            print(f"Resizing embed context: {self._embed_n_ctx} -> {required_tokens}")
-        elif self.verbose:
-            print(f"Creating embed context: {required_tokens} tokens")
-
-        ctx_params = LlamaContextParams()
-        ctx_params.n_ctx = max(required_tokens, 32)
-        ctx_params.n_batch = max(required_tokens, 32)
-        # Pooling is done in Python; ask llama.cpp for raw per-token states.
-        ctx_params.pooling_type = 0  # NONE
-        ctx_params.n_threads = resolve_n_threads(self.config.n_threads)
-        ctx_params.n_threads_batch = resolve_n_threads(self.config.n_threads_batch)
-        ctx_params.no_perf = not self.verbose
-
-        ctx = LlamaContext(self.model, ctx_params)
-        ctx.set_embeddings_mode(True)
-        self._embed_ctx = ctx
-        self._embed_n_ctx = ctx_params.n_ctx
-        return ctx
-
-    def _ensure_context(self, prompt_length: int, config: GenerationConfig) -> LlamaContext:
-        """
-        Create or recreate context if needed.
-
-        Context is reused when possible to avoid allocation overhead.
-        A new context is created when:
-        - No context exists
-        - The required size exceeds current context size
-        - The instance was closed (will reopen)
-
-        KV cache is **not** cleared here. The prompt-cache layer in
-        ``_generate_stream`` manages the seq-0 KV state explicitly:
-        when the new prompt shares a prefix with the previous turn it
-        rolls the cache back to the divergence point via
-        ``memory_seq_rm`` and prefills only the suffix; otherwise it
-        wipes seq 0 and prefills from scratch.
-
-        Returns the live context so callers don't have to re-narrow
-        ``self._ctx`` from ``Optional`` after this method runs.
-        """
-        # Reopen if closed
-        if self._closed:
-            self._closed = False
-
-        # Calculate required context size
-        if config.n_ctx is None:
-            required_ctx = prompt_length + config.max_tokens
+    def _ensure_session(self, prompt: str, config: GenerationConfig) -> Any:
+        """The live session, created or grown to fit ``prompt`` plus ``max_tokens``."""
+        self._closed = False
+        if config.n_ctx is not None:
+            required = config.n_ctx
         else:
-            required_ctx = config.n_ctx
-
-        # Check if we can reuse existing context
-        if self._ctx is not None and self._ctx_size >= required_ctx:
-            if self.verbose:
-                print(f"Reusing context (size {self._ctx_size}, need {required_ctx})")
-            self._ctx.set_n_threads(resolve_n_threads(config.n_threads), resolve_n_threads(config.n_threads_batch))
-            return self._ctx
-
-        # Need to create new context (either none exists or too small).
-        # The fresh context starts with empty KV, so the prompt-cache
-        # shadow must be cleared too -- otherwise the next generation
-        # would think a prefix is cached when it isn't.
+            n_prompt = len(self.model.tokenize(prompt, add_special=config.add_bos, parse_special=config.parse_special))
+            required = n_prompt + config.max_tokens
+        if self._session is not None and self._ctx_size >= required:
+            self._session.set_threads(config.n_threads, config.n_threads_batch)
+            return self._session
         if self.verbose:
-            if self._ctx is not None:
-                print(f"Recreating context: {self._ctx_size} -> {required_ctx} tokens")
-            else:
-                print(f"Creating context: {required_ctx} tokens")
-        self._kv_seq_tokens = []
+            print(f"Creating context: {self._ctx_size} -> {required} tokens")
+        self._drop_session()
+        session = core.Session(
+            self.model,
+            n_ctx=max(required, 1),
+            n_batch=config.n_batch,
+            n_threads=config.n_threads,
+            n_threads_batch=config.n_threads_batch,
+        )
+        if self._loras:
+            session.set_loras(self._loras)
+        self._session, self._ctx_size = session, max(required, 1)
+        return session
 
-        ctx_params = LlamaContextParams()
-        ctx_params.n_ctx = required_ctx
-        ctx_params.n_batch = config.n_batch
-        ctx_params.n_threads = resolve_n_threads(config.n_threads)
-        ctx_params.n_threads_batch = resolve_n_threads(config.n_threads_batch)
-        ctx_params.no_perf = not self.verbose
-
-        # Note: Seed is set in sampler, not context
-        ctx = LlamaContext(self.model, ctx_params)
-        # Wire mid-decode cancellation: a nogil ggml_abort_callback that
-        # reads a C bint owned by the context. ``cancel()`` flips that
-        # bint and the next ggml op poll aborts the in-progress batch.
-        ctx.install_cancel_callback()
-        self._ctx = ctx
-        self._ctx_size = required_ctx
-        # Re-apply any LoRA adapters previously attached via load_lora().
-        # set_adapters_lora is a no-op when the list is empty, so this is
-        # safe to call unconditionally on every context (re)creation.
-        self._apply_loras_to(ctx)
-        return ctx
-
-    def _apply_loras_to(self, ctx: LlamaContext) -> None:
-        """Apply ``self._loras`` to a context.
-
-        Centralised so context creation, ``load_lora``, ``unload_lora``,
-        and ``clear_loras`` all route the same call into llama.cpp. Passing
-        an empty list clears any previously applied set on the context.
-        Also invalidates the prompt-cache shadow (``self._kv_seq_tokens``)
-        because changing the active adapter set produces a different
-        attention model -- the previously cached KV no longer reflects
-        the model the next generation will see.
-        """
-        adapters = [a for a, _ in self._loras]
-        scales = [s for _, s in self._loras]
-        ctx.set_adapters_lora(adapters, scales)
-        self._kv_seq_tokens = []
-
-    def _ensure_sampler(
-        self,
-        config: GenerationConfig,
-        grammar: Optional[str] = None,
-        grammar_root: str = "root",
-    ) -> LlamaSampler:
-        """Create or recreate sampler if needed.
-
-        Returns the live sampler so callers don't have to re-narrow
-        ``self._sampler`` from ``Optional`` after this method runs.
-
-        Args:
-            config: GenerationConfig driving the sampler chain.
-            grammar: Optional GBNF grammar string. When supplied, a
-                grammar sampler is added FIRST in the chain so it
-                filters the logit set before any other sampler runs;
-                this is the order ``llama_sampler_chain`` expects for
-                grammar to be effective.
-            grammar_root: Root rule name in ``grammar``.
-        """
-        # Always create fresh sampler to respect new config
-        sampler_params = LlamaSamplerChainParams()
-        sampler_params.no_perf = not self.verbose
-
-        sampler = LlamaSampler(sampler_params)
-        sampler.add_suppress_tokens(self.vocab)
-
-        # Grammar must come first: it filters the logit distribution
-        # down to grammar-valid tokens, then temperature/top-k/top-p
-        # operate over that filtered set.
-        if grammar is not None:
-            sampler.add_grammar(self.vocab, grammar, grammar_root)
-
-        # Logit bias: applied right after grammar so per-token nudges land
-        # on top of the grammar mask but before any truncation/penalty
-        # stage reshapes the distribution.
-        if config.logit_bias:
-            sampler.add_logit_bias(
-                self.vocab.n_vocab,
-                [(int(tok), float(bias)) for tok, bias in config.logit_bias.items()],
-            )
-
-        # Penalties: applied before the sampling tail. Skip the call entirely
-        # when all three knobs are at their disabled values to avoid an
-        # unnecessary chain stage.
-        #
-        # `penalty_last_n = -1` documents "scan the whole context", but
-        # llama_sampler_init_penalties clamps a negative window to 0, which is
-        # its *disabled* value. Upstream resolved -1 one layer up in
-        # common/sampling.cpp, which inferna does not link. Resolve it here,
-        # where the context size is known. `_ensure_context` runs before
-        # `_ensure_sampler`, so `_ctx_size` is set.
-        context_window = self._ctx_size or self.model.n_ctx_train
-        if (
-            config.repeat_penalty != 1.0 or config.frequency_penalty != 0.0 or config.presence_penalty != 0.0
-        ) and config.penalty_last_n != 0:
-            sampler.add_penalties(
-                self.vocab.n_vocab,
-                context_window if config.penalty_last_n < 0 else config.penalty_last_n,
-                config.repeat_penalty,
-                config.frequency_penalty,
-                config.presence_penalty,
-            )
-
-        # Add sampling methods based on config
-        if config.temperature == 0.0:
-            # Greedy sampling: mirostat is incompatible with greedy.
-            sampler.add_greedy()
-        elif config.mirostat != 0:
-            # Mirostat replaces top-k/top-p/min-p/dist with a terminal
-            # sampler that samples directly from the temp-shaped logits.
-            sampler.add_temp(config.temperature)
-            seed = config.seed if config.seed != LLAMA_DEFAULT_SEED else LLAMA_DEFAULT_SEED
-            if config.mirostat == 1:
-                sampler.add_mirostat(
-                    self.vocab.n_vocab,
-                    seed,
-                    config.mirostat_tau,
-                    config.mirostat_eta,
-                    DEFAULT_MIROSTAT_M,
-                )
-            else:  # 2
-                sampler.add_mirostat_v2(
-                    seed,
-                    config.mirostat_tau,
-                    config.mirostat_eta,
-                )
-        else:
-            # Probabilistic sampling. Existing min_p/top_k/top_p ordering
-            # preserved for behavioural compat; typical_p slots between
-            # top_k and top_p, xtc after top_p, matching upstream's
-            # default chain layout.
-            sampler.add_min_p(config.min_p, 1)
-            sampler.add_top_k(config.top_k)
-            if config.typical_p < 1.0:
-                sampler.add_typical(config.typical_p, config.typical_min_keep)
-            sampler.add_top_p(config.top_p, 1)
-            if config.xtc_probability > 0.0:
-                xtc_seed = config.seed if config.seed != LLAMA_DEFAULT_SEED else LLAMA_DEFAULT_SEED
-                sampler.add_xtc(
-                    config.xtc_probability,
-                    config.xtc_threshold,
-                    1,
-                    xtc_seed,
-                )
-            if config.dynatemp_range > 0.0:
-                sampler.add_temp_ext(
-                    config.temperature,
-                    config.dynatemp_range,
-                    config.dynatemp_exponent,
-                )
-            else:
-                sampler.add_temp(config.temperature)
-
-            # Distribution sampler
-            if config.seed != LLAMA_DEFAULT_SEED:
-                sampler.add_dist(config.seed)
-            else:
-                sampler.add_dist(LLAMA_DEFAULT_SEED)
-
-        self._sampler = sampler
-        return sampler
+    def _start(
+        self, prompt: str, config: Optional[GenerationConfig], response_format: Optional[Any]
+    ) -> Tuple[GenerationConfig, Any, Dict[str, Any], Optional[CompiledResponseFormat]]:
+        """Resolve config, sampler and session for one generation."""
+        config = config or self.config
+        compiled = compile_response_format(response_format)
+        sampling = _sampler_options(config)
+        if compiled is not None:
+            sampling.grammar = compiled.grammar
+            sampling.grammar_root = compiled.grammar_root
+        self._cancel_event.clear()
+        session = self._ensure_session(prompt, config)
+        kwargs = dict(
+            max_tokens=config.max_tokens,
+            stop=[s for s in config.stop_sequences if s],  # "" would match everywhere
+            add_special=config.add_bos,
+            parse_special=config.parse_special,
+        )
+        return config, session, {"sampling": sampling, **kwargs}, compiled
 
     def __call__(
         self,
@@ -1440,56 +938,36 @@ class LLM:
         Args:
             prompt: Input text prompt
             config: Generation configuration (uses instance config if None)
-            stream: If True, return iterator of text chunks
-            on_token: Optional callback called for each generated token
-            response_format: Optional structured-output specifier. Accepts
-                ``{"type": "json_object"}`` (any well-formed JSON),
-                ``{"type": "json_schema", "schema": <dict | BaseModel>}``,
-                or a pydantic ``BaseModel`` subclass directly. When
-                supplied, generation is grammar-constrained and the
-                resulting text is parsed onto ``Response.parsed``.
-            logprobs: If ``True``, attach a ``Response.logprobs`` list
-                with one ``TokenLogprob`` per generated token. The
-                logprob is the log-softmax of the raw model logits at
-                each step (independent of temperature / top-k / top-p
-                / grammar transforms applied by the sampler).
-            top_logprobs: When ``> 0``, also attach the top-K
-                alternative tokens at each step. Implies
-                ``logprobs=True``. Capped at the model vocab size.
+            stream: If True, return an iterator of text chunks
+            on_token: Called with each chunk
+            response_format: ``{"type": "json_object"}``,
+                ``{"type": "json_schema", "schema": <dict | BaseModel>}`` or a
+                pydantic ``BaseModel`` subclass. Generation is grammar-constrained
+                and the text is parsed onto ``Response.parsed``.
+            logprobs: Attach one ``TokenLogprob`` per generated token: the
+                log-softmax of the raw logits, before any sampler transform.
+            top_logprobs: When ``> 0``, also attach the top-K alternatives.
+                Implies ``logprobs=True``.
 
         Returns:
-            Response object (if stream=False) or iterator of text chunks (if stream=True).
-            The Response object can be used as a string due to __str__ implementation.
+            Response (stream=False) or an iterator of text chunks (stream=True).
+            Dropping the iterator early stops generation.
         """
         if top_logprobs < 0:
             raise ValueError(f"top_logprobs must be >= 0, got {top_logprobs}")
         if top_logprobs > 0:
             logprobs = True
         if logprobs and stream:
-            # Streaming logprobs would land per-chunk in the iterator;
-            # callers that want them today should use the non-streaming
-            # path. We can wire this through _generate_stream later if
-            # there's demand.
             raise NotImplementedError("stream=True with logprobs=True is not supported yet")
-
         self._try_acquire_busy()
         if stream:
-            # The wrapper releases the lock when the generator is
-            # exhausted, closed, or garbage collected. Returning the
-            # wrapper unconditionally (no try/finally here) hands lock
-            # ownership to the generator.
-            return self._stream_with_busy_release(
-                self._generate_stream(prompt, config, on_token, response_format=response_format)
-            )
+            try:
+                return self._stream(prompt, config, on_token, response_format)
+            except BaseException:
+                self._busy_lock.release()
+                raise
         try:
-            return self._generate(
-                prompt,
-                config,
-                on_token,
-                response_format=response_format,
-                logprobs=logprobs,
-                top_logprobs=top_logprobs,
-            )
+            return self._generate(prompt, config, on_token, response_format, logprobs, top_logprobs)
         finally:
             self._busy_lock.release()
 
@@ -1502,414 +980,37 @@ class LLM:
         logprobs: bool = False,
         top_logprobs: int = 0,
     ) -> Response:
-        """Non-streaming generation returning Response object."""
-        config = config or self.config
-
-        # Compile up front so a malformed schema raises before the model runs.
-        compiled = compile_response_format(response_format)
-
-        start_time = time.time()
-
-        # Tokenize for stats
-        prompt_tokens = self.vocab.tokenize(prompt, add_special=config.add_bos, parse_special=config.parse_special)
-        n_prompt = len(prompt_tokens)
-
-        # Per-token logprob sink. ``_generate_stream`` appends one
-        # ``TokenLogprob`` per generated token when this list is non-None.
-        logprobs_sink: Optional[List[TokenLogprob]] = [] if logprobs else None
-
-        # Generate text
-        chunks = list(
-            self._generate_stream(
-                prompt,
-                config,
-                on_token,
-                _compiled_format=compiled,
-                _logprobs_sink=logprobs_sink,
-                _top_logprobs=top_logprobs,
-            )
-        )
-        text = "".join(chunks)
-
-        end_time = time.time()
-        total_time = end_time - start_time
-
-        # Calculate stats
-        response_tokens = self.vocab.tokenize(text, add_special=False, parse_special=False)
-        n_generated = len(response_tokens)
-
-        stats = GenerationStats(
-            prompt_tokens=n_prompt,
-            generated_tokens=n_generated,
-            total_time=total_time,
-            tokens_per_second=n_generated / total_time if total_time > 0 else 0.0,
-        )
-
+        config, session, kwargs, compiled = self._start(prompt, config, response_format)
+        t0 = time.time()
+        r = session.generate(prompt, logprobs=logprobs, top_logprobs=top_logprobs, on_token=on_token, **kwargs)
         parsed: Optional[Any] = None
         if compiled is not None:
             try:
-                parsed = compiled.validator(text)
+                parsed = compiled.validator(r.text)
             except ValueError:
-                # The grammar fixes the structure, but max_tokens can cut it off.
-                parsed = None
-
+                parsed = None  # max_tokens can cut the structure off
         return Response(
-            text=text,
-            stats=stats,
-            finish_reason="stop",
+            text=r.text,
+            stats=_stats(r, time.time() - t0),
+            finish_reason=r.finish_reason,
             model=self.model_path,
             parsed=parsed,
-            logprobs=logprobs_sink,
+            logprobs=[_token_logprob(lp) for lp in r.logprobs or []] if logprobs else None,
         )
 
-    def _generate_stream(
+    def _stream(
         self,
         prompt: str,
-        config: Optional[GenerationConfig] = None,
-        on_token: Optional[Callable[[str], None]] = None,
-        response_format: Optional[Any] = None,
-        _compiled_format: Optional[CompiledResponseFormat] = None,
-        _logprobs_sink: Optional[List[TokenLogprob]] = None,
-        _top_logprobs: int = 0,
-    ) -> Iterator[str]:
-        """
-        Internal streaming generation implementation.
-
-        Yields:
-            Text chunks as they are generated
-        """
-        # Use provided config or fall back to instance config
-        config = config or self.config
-
-        # Reset cancellation state at the start of each generation. A stale
-        # ``cancel()`` from before this call does not carry over.
-        self._cancel_event.clear()
-
-        # Resolve structured-output grammar. ``_generate`` pre-compiles
-        # and threads it via ``_compiled_format`` to avoid double work;
-        # streaming callers (``__call__(stream=True)``) come in through
-        # ``response_format`` and we compile here.
-        compiled = _compiled_format
-        if compiled is None and response_format is not None:
-            compiled = compile_response_format(response_format)
-        grammar = compiled.grammar if compiled is not None else None
-        grammar_root = compiled.grammar_root if compiled is not None else "root"
-
-        start_time = time.time()
-
-        # Tokenize prompt
-        prompt_tokens = self.vocab.tokenize(prompt, add_special=config.add_bos, parse_special=config.parse_special)
-        n_prompt = len(prompt_tokens)
-
-        if self.verbose:
-            print(f"Prompt tokens: {n_prompt}")
-
-        # Ensure context and sampler are ready
-        # Always recreate sampler to ensure fresh state
-        ctx = self._ensure_context(n_prompt, config)
-        sampler = self._ensure_sampler(config, grammar=grammar, grammar_root=grammar_root)
-        # Mirror the Python-side cancel flag onto the C-level flag for the
-        # active context. Cleared here; ``cancel()`` sets both layers.
-        ctx.cancel = False
-
-        # ----- Prompt-cache: prefix-share with the previous turn -------
-        #
-        # Compute the longest token-id prefix the new prompt shares with
-        # whatever currently lives in seq 0's KV. Drop the divergent
-        # tail and prefill only the suffix. This makes multi-turn chat
-        # essentially free on the prompt side once the conversation
-        # exceeds a few turns: a 4k-token system prompt only gets
-        # decoded once.
-        #
-        # Always reserve at least the last prompt token for fresh
-        # decode -- ``sample(ctx, -1)`` reads logits from the most
-        # recent decode, so we need at least one fresh token to give
-        # the sampler valid logits to consume.
-        cached = self._kv_seq_tokens
-        max_overlap = min(len(cached), n_prompt)
-        overlap = 0
-        for k in range(max_overlap):
-            if cached[k] != prompt_tokens[k]:
-                break
-            overlap = k + 1
-        # Reserve the last prompt token so the sampler has fresh logits.
-        # Guarded against an empty prompt (n_prompt == 0): the
-        # overlap-vs-n_prompt comparison would otherwise yield -1 and
-        # corrupt the prefill loop's start position.
-        if n_prompt > 0 and overlap >= n_prompt:
-            overlap = n_prompt - 1
-
-        if overlap > 0:
-            # Trim seq 0 back to position ``overlap``. memory_seq_rm with
-            # p1=-1 means "drop everything from p0 to the end".
-            ctx.memory_seq_rm(0, overlap, -1)
-            if self.verbose:
-                print(f"Prompt cache hit: reusing {overlap}/{n_prompt} prompt tokens")
-        else:
-            # No prefix overlap: clear seq 0 and fall through to full
-            # prefill. memory_seq_rm with p0=0 / p1=-1 drops everything
-            # in this sequence; other sequences (e.g. embedding) live
-            # in different contexts so they're untouched.
-            ctx.memory_seq_rm(0, 0, -1)
-
-        # Process the prompt suffix in batches to avoid exceeding n_batch.
-        # If the caller has already issued ``cancel()`` (or does so during
-        # a long prefill), the abort callback aborts the in-progress
-        # decode and we bail before generation begins.
-        n_batch = config.n_batch
-        for i in range(overlap, n_prompt, n_batch):
-            if self._cancel_event.is_set():
-                # Cancellation mid-prefill leaves the KV in a partial
-                # state. Drop the shadow so the next call rebuilds from
-                # scratch rather than trusting torn state.
-                self._kv_seq_tokens = []
-                return
-            batch_tokens = prompt_tokens[i : i + n_batch]
-            batch = llama_batch_get_one(batch_tokens, i)  # absolute position
-            ctx.decode(batch)
-
-        # Generate tokens
-        n_pos = n_prompt
-        n_generated = 0
-        # Track sampled token ids so the prompt-cache shadow can be
-        # updated at the end of the loop. The KV at completion holds
-        # ``prompt_tokens + sampled_ids`` in seq 0; recording the same
-        # list lets the next call's prefix match find this turn's full
-        # output (system prompt + user + assistant) as a candidate
-        # prefix.
-        sampled_ids: List[int] = []
-
-        # Stop sequence handling: buffer recent output to detect sequences spanning tokens
-        # We only need to buffer enough to detect the longest stop sequence
-        stop_buffer = ""
-        max_stop_len = max(len(s) for s in config.stop_sequences) if config.stop_sequences else 0
-
-        # Holds the bytes of a character split across tokens, so stop-sequence
-        # matching sees the true decoded text (see ``TokenDecoder``).
-        utf8_decoder = TokenDecoder(self.vocab)
-
-        for _ in range(config.max_tokens):
-            # Cooperative cancellation check between tokens. The mid-decode
-            # ggml abort callback handles cancellation during long
-            # ``llama_decode`` calls; this handles the steady-state
-            # token-by-token loop with sub-millisecond latency.
-            if self._cancel_event.is_set():
-                break
-
-            # Sample next token
-            new_token_id = sampler.sample(ctx, -1)
-
-            # Capture per-token logprob before EOG / piece decoding so
-            # we record one entry per generated token in the same order
-            # the caller observes them. Skipped for EOG (matches
-            # OpenAI's contract: the stop token does not appear in the
-            # logprobs array).
-            if _logprobs_sink is not None and not self.vocab.is_eog(new_token_id):
-                _logprobs_sink.append(self._build_token_logprob(ctx, new_token_id, _top_logprobs))
-
-            # Check for end of generation
-            if self.vocab.is_eog(new_token_id):
-                break
-
-            # Decode token to text via the incremental UTF-8 decoder.
-            piece = utf8_decoder.decode(new_token_id)
-            if not piece:
-                # Codepoint not yet complete -- still need to advance the
-                # context so the next token has the right KV state.
-                batch = llama_batch_get_one([new_token_id], n_pos)
-                ctx.decode(batch)
-                sampled_ids.append(new_token_id)
-                n_pos += 1
-                n_generated += 1
-                continue
-
-            # Handle stop sequences
-            if config.stop_sequences:
-                # Add piece to buffer and check for stop sequences
-                stop_buffer += piece
-
-                # Find earliest stop sequence in buffer
-                stop_pos, stop_len = self._find_stop_sequence(stop_buffer, config.stop_sequences)
-
-                if stop_pos is not None:
-                    # Stop sequence found - yield text before it and stop
-                    text_before_stop = stop_buffer[:stop_pos]
-                    if text_before_stop:
-                        if on_token:
-                            on_token(text_before_stop)
-                        yield text_before_stop
-                    # Clear both buffers to prevent a flush at end: held
-                    # bytes belong to text the caller never sees.
-                    stop_buffer = ""
-                    utf8_decoder.reset()
-                    break
-
-                # No stop found yet - yield text that can't be part of a stop sequence
-                # Keep (max_stop_len - 1) characters to detect sequences spanning tokens
-                # Example: if max_stop_len=2 and buffer="abc", safe to yield "ab", keep "c"
-                chars_to_keep = max_stop_len - 1
-                safe_len = len(stop_buffer) - chars_to_keep
-                if safe_len > 0:
-                    safe_text = stop_buffer[:safe_len]
-                    stop_buffer = stop_buffer[safe_len:]
-                    if on_token:
-                        on_token(safe_text)
-                    yield safe_text
-            else:
-                # No stop sequences - yield immediately
-                if on_token:
-                    on_token(piece)
-                yield piece
-
-            # Prepare next batch
-            batch = llama_batch_get_one([new_token_id], n_pos)
-            ctx.decode(batch)
-
-            sampled_ids.append(new_token_id)
-            n_pos += 1
-            n_generated += 1
-
-        # Update the prompt-cache shadow to reflect the actual KV state
-        # at this point: prompt_tokens followed by every token we
-        # decoded. This includes EOG-truncated runs and stop-sequence
-        # truncations because both of those break out of the loop
-        # *before* the next decode -- meaning the KV reflects the last
-        # appended ``sampled_ids`` entry, not the current iteration's
-        # un-decoded one.
-        self._kv_seq_tokens = list(prompt_tokens) + sampled_ids
-
-        # Flush any bytes still buffered in the incremental decoder. With
-        # errors="replace" this turns dangling continuation bytes into
-        # U+FFFD rather than dropping them silently.
-        tail = utf8_decoder.flush()
-        if tail:
-            if config.stop_sequences:
-                stop_buffer += tail
-            else:
-                if on_token:
-                    on_token(tail)
-                yield tail
-
-        # Flush remaining buffer (no stop sequence found)
-        if config.stop_sequences and stop_buffer:
-            if on_token:
-                on_token(stop_buffer)
-            yield stop_buffer
-
-        # Store streaming stats so callers can retrieve them after exhaustion
-        total_time = time.time() - start_time
-        self._last_stream_stats = GenerationStats(
-            prompt_tokens=n_prompt,
-            generated_tokens=n_generated,
-            total_time=total_time,
-            tokens_per_second=n_generated / total_time if total_time > 0 else 0.0,
-        )
-
-        if self.verbose:
-            print(f"\nGenerated {n_generated} tokens")
-            sampler.print_perf_data()
-            ctx.print_perf_data()
-
-    def _build_token_logprob(
-        self,
-        ctx: LlamaContext,
-        token_id: int,
-        top_k: int,
-    ) -> TokenLogprob:
-        """Compute the logprob of ``token_id`` (and optionally top-K) at the last decoded position.
-
-        Uses ``ctx.get_logits_ith(-1)`` to fetch the raw logit vector
-        produced by the most recent ``decode`` call. The log-softmax is
-        computed in numerically-stable form (subtract max before exp).
-        Pure Python because numpy is a dev-only dep; per-token cost is
-        ~30ms on a 128k vocab, which is a real but tolerable overhead
-        on the ``logprobs=True`` opt-in path. ``top_k`` is the
-        commonly-small alternative count and uses ``heapq.nlargest`` so
-        per-token top-K cost is O(n log k), not O(n log n).
-        """
-        logits = ctx.get_logits_ith(-1)
-        max_logit = max(logits)
-        # ``sum(map(math.exp, ...))`` is ~3x faster than the equivalent
-        # for-accumulator loop because the C-implemented map+sum pair
-        # avoids per-iteration Python bytecode dispatch.
-        exp_sum = sum(map(math.exp, (v - max_logit for v in logits)))
-        log_z = max_logit + math.log(exp_sum)
-        sampled_logprob = float(logits[token_id]) - log_z
-
-        sampled_piece = self._safe_piece(token_id)
-
-        top_logprobs: List[TopLogprob] = []
-        if top_k > 0:
-            # Pull top-K by raw logit (equivalent to top-K by logprob
-            # since log-softmax is monotonic). ``heapq.nlargest`` is
-            # O(n log k); for the typical k=5..20 case this is much
-            # cheaper than a full sort over a 128k vocab.
-            k = min(top_k, len(logits))
-            indexed = heapq.nlargest(k, enumerate(logits), key=lambda kv: kv[1])
-            for tid, raw in indexed:
-                top_logprobs.append(
-                    TopLogprob(
-                        token=self._safe_piece(tid),
-                        token_id=int(tid),
-                        logprob=float(raw) - log_z,
-                    )
-                )
-
-        return TokenLogprob(
-            token=sampled_piece,
-            token_id=int(token_id),
-            logprob=sampled_logprob,
-            top_logprobs=top_logprobs,
-        )
-
-    def _safe_piece(self, token_id: int) -> str:
-        """Decode ``token_id`` to a string, replacing invalid UTF-8 with U+FFFD.
-
-        Used by the logprob capture path where we want a printable
-        representation of every candidate token, even byte-level BPE
-        fragments that can't decode cleanly on their own.
-        """
-        return cast(str, self.vocab.token_to_piece(token_id, special=True))
-
-    def _find_stop_sequence(self, text: str, stop_sequences: List[str]) -> Tuple[Optional[int], int]:
-        """
-        Find the earliest stop sequence in text.
-
-        Args:
-            text: Text to search
-            stop_sequences: List of stop sequences to look for
-
-        Returns:
-            Tuple of (position, length) where position is the start index of the
-            earliest stop sequence found, or (None, 0) if none found.
-        """
-        earliest_pos = None
-        earliest_len = 0
-
-        for stop in stop_sequences:
-            pos = text.find(stop)
-            if pos != -1:
-                # Found a stop sequence - keep track of earliest one
-                if earliest_pos is None or pos < earliest_pos:
-                    earliest_pos = pos
-                    earliest_len = len(stop)
-
-        return earliest_pos, earliest_len
+        config: Optional[GenerationConfig],
+        on_token: Optional[Callable[[str], None]],
+        response_format: Optional[Any],
+    ) -> "_LLMStream":
+        """Start a TokenStream now, so argument errors raise at the call; the busy lock goes with it."""
+        _, session, kwargs, _ = self._start(prompt, config, response_format)
+        return _LLMStream(self, session.stream(prompt, **kwargs), on_token)
 
     def generate_with_stats(self, prompt: str, config: Optional[GenerationConfig] = None) -> Response:
-        """
-        Generate text and return Response with detailed statistics.
-
-        This method is now equivalent to __call__ since Response always
-        includes stats. Kept for backward compatibility.
-
-        Args:
-            prompt: Input text prompt
-            config: Generation configuration
-
-        Returns:
-            Response object with text and statistics
-        """
+        """Same as ``__call__`` without streaming. Kept for backward compatibility."""
         self._try_acquire_busy()
         try:
             return self._generate(prompt, config)
@@ -1924,32 +1025,16 @@ class LLM:
         template: Optional[str] = None,
     ) -> Union[Response, Iterator[str]]:
         """
-        Generate a response from chat messages using the model's chat template.
+        Generate a reply to chat messages, rendered with the model's chat template.
 
         Args:
-            messages: List of message dicts with 'role' and 'content' keys
+            messages: ``[{"role": ..., "content": ...}, ...]``
             config: Generation configuration (uses instance config if None)
-            stream: If True, return iterator of text chunks
-            template: Custom chat template name (e.g., "llama3", "chatml").
-                      If None, uses the model's default template.
-
-        Returns:
-            Response object (if stream=False) or iterator of text chunks (if stream=True)
-
-        Example:
-            >>> messages = [
-            >>>     {"role": "system", "content": "You are helpful."},
-            >>>     {"role": "user", "content": "Hello!"}
-            >>> ]
-            >>> response = llm.chat(messages)
-            >>> print(response)  # Works like a string
-            >>> print(response.stats.tokens_per_second)  # Access stats
+            stream: If True, return an iterator of text chunks
+            template: A template name ("llama3", "chatml", ...) or Jinja source.
+                None uses the model's default.
         """
-        # No busy-lock acquire here: chat() is a thin wrapper that
-        # delegates to __call__, which holds the lock. Acquiring twice
-        # would deadlock since the lock is non-reentrant.
-        prompt = self._apply_template(messages, template)
-        return self(prompt, config=config, stream=stream)
+        return self(self._apply_template(messages, template), config=config, stream=stream)
 
     def _apply_template(
         self,
@@ -1957,16 +1042,87 @@ class LLM:
         template: Optional[str] = None,
         add_generation_prompt: bool = True,
     ) -> str:
-        """Render ``messages`` against the loaded model's chat template.
-
-        Thin wrapper over :func:`inferna._internal.chat_template.apply_template`,
-        which owns the Jinja → C-API → simple-format fallback ladder.
-        """
+        """See :func:`inferna._internal.chat_template.apply_template`."""
         return _apply_chat_template(self.model, messages, template, add_generation_prompt)
 
     def get_chat_template(self, template_name: Optional[str] = None) -> str:
         """Return the chat template string for ``template_name`` (or the model's default)."""
         return _get_chat_template(self.model, template_name)
+
+
+class _LLMStream:
+    """Iterator over an LLM's TokenStream. Holds the LLM's busy lock until it ends.
+
+    ``close()``, the end of iteration, or garbage collection stops generation,
+    joins the worker and releases the lock, even when iteration never started.
+    """
+
+    def __init__(self, llm: LLM, ts: Any, on_token: Optional[Callable[[str], None]]) -> None:
+        self._llm = llm
+        self._ts = ts
+        self._on_token = on_token
+        self._t0 = time.time()
+        self._closed = False
+
+    def __iter__(self) -> "_LLMStream":
+        return self
+
+    def __next__(self) -> str:
+        if self._closed:
+            raise StopIteration
+        try:
+            piece = cast(str, next(self._ts))
+            if self._on_token is not None:
+                self._on_token(piece)
+        except BaseException:
+            self.close()
+            raise
+        return piece
+
+    def close(self) -> None:
+        """Stop generation if it is running. Idempotent."""
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self._ts.close()
+            r = self._ts.result
+            if r is not None:
+                self._llm._last_stream_stats = _stats(r, time.time() - self._t0)
+        finally:
+            self._llm._busy_lock.release()
+
+    def __enter__(self) -> "_LLMStream":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def __del__(self) -> None:
+        if not getattr(self, "_closed", True):
+            self.close()
+
+
+def _stats(r: Any, total_time: float) -> GenerationStats:
+    n = len(r.tokens)
+    return GenerationStats(
+        prompt_tokens=r.n_prompt,
+        generated_tokens=n,
+        total_time=total_time,
+        tokens_per_second=n / total_time if total_time > 0 else 0.0,
+        prompt_time=r.prompt_ms / 1000.0,
+        generation_time=r.generate_ms / 1000.0,
+    )
+
+
+def _token_logprob(lp: Tuple[int, str, float, List[Tuple[int, str, float]]]) -> TokenLogprob:
+    token_id, piece, logprob, top = lp
+    return TokenLogprob(
+        token=piece,
+        token_id=token_id,
+        logprob=logprob,
+        top_logprobs=[TopLogprob(token=p, token_id=t, logprob=v) for t, p, v in top],
+    )
 
 
 # Convenience functions
@@ -2131,14 +1287,7 @@ def apply_chat_template(
     """
     if not verbose:
         disable_logging()
-
-    ggml_backend_load_all()
-
-    # Load model to get template (n_gpu_layers=0: metadata only, no GPU alloc)
-    model_params = LlamaModelParams()
-    model_params.n_gpu_layers = 0
-    model = LlamaModel(model_path, model_params)
-
+    model = core.Model(model_path, n_gpu_layers=0, vocab_only=True)  # the template is metadata
     return _apply_chat_template(model, messages, template, add_generation_prompt)
 
 
@@ -2158,12 +1307,7 @@ def get_chat_template(model_path: str, template_name: Optional[str] = None) -> s
         >>> print(template)  # Shows the Jinja-style template
     """
     disable_logging()
-    ggml_backend_load_all()
-
-    model_params = LlamaModelParams()
-    model_params.n_gpu_layers = 0
-    model = LlamaModel(model_path, model_params)
-
+    model = core.Model(model_path, n_gpu_layers=0, vocab_only=True)
     return _get_chat_template(model, template_name)
 
 
@@ -2301,32 +1445,16 @@ def simple(
 
 class AsyncLLM:
     """
-    Async wrapper around the LLM class for non-blocking text generation.
+    asyncio front end for :class:`LLM`. Generation runs in the default executor.
 
-    This class provides an async interface to the synchronous LLM operations.
-    Inference runs in a thread pool to avoid blocking the event loop, making
-    it suitable for use in async web frameworks like FastAPI, aiohttp, etc.
-
-    Note: The underlying model is still synchronous - this wrapper just moves
-    the blocking operations off the main event loop. For true parallelism with
-    multiple requests, use multiple AsyncLLM instances or batch processing.
-
-    Resource Management:
-        Use as an async context manager for proper cleanup:
-        - `async with AsyncLLM(...) as llm:`
+    Calls on one instance are serialized by an ``asyncio.Lock``. For parallel
+    requests use several instances.
 
     Example:
-        >>> async def main():
-        >>>     # Simple usage with direct parameters
-        >>>     async with AsyncLLM("model.gguf", temperature=0.9) as llm:
-        >>>         response = await llm("What is Python?")
-        >>>         print(response)
-        >>>
-        >>>         # Async streaming
-        >>>         async for chunk in llm.stream("Tell me a joke"):
-        >>>             print(chunk, end="", flush=True)
-        >>>
-        >>> asyncio.run(main())
+        >>> async with AsyncLLM("model.gguf", temperature=0.9) as llm:
+        >>>     print(await llm("What is Python?"))
+        >>>     async for chunk in llm.stream("Tell me a joke"):
+        >>>         print(chunk, end="", flush=True)
     """
 
     def __init__(
@@ -2336,207 +1464,82 @@ class AsyncLLM:
         verbose: bool = False,
         **kwargs: Any,
     ) -> None:
-        """
-        Initialize async generator with a model.
-
-        Args:
-            model_path: Path to GGUF model file
-            config: Generation configuration (uses defaults if None)
-            verbose: Print detailed information during generation
-            **kwargs: Generation parameters (temperature, max_tokens, etc.)
-                      These override values in config if both are provided.
-
-        Example:
-            >>> # Direct parameters
-            >>> llm = AsyncLLM("model.gguf", temperature=0.9, max_tokens=100)
-            >>>
-            >>> # With config
-            >>> config = GenerationConfig(temperature=0.9)
-            >>> llm = AsyncLLM("model.gguf", config=config)
-        """
+        """Load a model; the arguments are as for :class:`LLM`."""
         self._llm = LLM(model_path, config=config, verbose=verbose, **kwargs)
         self._lock = asyncio.Lock()
 
     async def __aenter__(self) -> "AsyncLLM":
-        """Async context manager entry."""
         return self
 
     async def __aexit__(self, exc_type: object, exc_val: object, exc_tb: object) -> None:
-        """Async context manager exit - ensures cleanup."""
         await self.close()
 
     async def close(self) -> None:
-        """
-        Explicitly release resources.
-
-        Runs cleanup in a thread to avoid blocking if cleanup is slow.
-        """
+        """Release the session and embedder."""
         await asyncio.to_thread(self._llm.close)
 
     async def reset_context(self) -> None:
-        """Force recreation of context on next generation."""
+        """Drop the session, so the next generation starts with an empty KV cache."""
         await asyncio.to_thread(self._llm.reset_context)
 
     @property
     def config(self) -> GenerationConfig:
-        """Get the current generation config."""
         return self._llm.config
 
     @property
     def model_path(self) -> str:
-        """Get the model path."""
         return self._llm.model_path
 
     async def __call__(self, prompt: str, config: Optional[GenerationConfig] = None, **kwargs: Any) -> Response:
         """
-        Generate text from a prompt asynchronously.
+        Generate text from a prompt. ``kwargs`` override fields of ``config``.
 
-        Args:
-            prompt: Input text prompt
-            config: Generation configuration (uses instance config if None)
-            **kwargs: Override config parameters for this call
-
-        Returns:
-            Response object with text and statistics
-
-        Example:
-            >>> response = await llm("What is the meaning of life?")
-            >>> print(response)  # Works like a string
-            >>> print(response.stats.tokens_per_second)  # Access stats
-            >>> response = await llm("Explain quantum physics", max_tokens=200)
+        Cancelling the awaiting task cancels generation.
         """
-        # Build config with overrides if kwargs provided
-        effective_config: Optional[GenerationConfig]
-        if kwargs:
-            effective_config = self._build_config(config, kwargs)
-        else:
-            effective_config = config
-
+        effective = self._build_config(config, kwargs) if kwargs else config
         async with self._lock:
-            return cast(
-                Response,
-                await asyncio.to_thread(self._llm._generate, prompt, effective_config),
-            )
+            return await self._run(self._llm.generate_with_stats, prompt, effective)
 
     async def generate(self, prompt: str, config: Optional[GenerationConfig] = None, **kwargs: Any) -> Response:
-        """
-        Generate text from a prompt asynchronously.
-
-        Alias for __call__ for explicit method name preference.
-
-        Args:
-            prompt: Input text prompt
-            config: Generation configuration
-            **kwargs: Override config parameters
-
-        Returns:
-            Response object with text and statistics
-        """
+        """Alias for ``__call__``."""
         return await self(prompt, config, **kwargs)
 
-    async def stream(
+    def stream(
         self,
         prompt: str,
         config: Optional[GenerationConfig] = None,
         timeout: Optional[float] = None,
         **kwargs: Any,
-    ) -> AsyncIterator[str]:
+    ) -> "_AsyncLLMStream":
         """
-        Stream generated text chunks asynchronously.
+        Yield text chunks as they are generated.
 
-        Yields text chunks as they are generated. Each chunk is yielded
-        as soon as it's available from the underlying model.
+        Leaving the loop early, cancelling the task, or a ``timeout`` (seconds
+        per chunk) stops generation and frees the instance.
 
-        Args:
-            prompt: Input text prompt
-            config: Generation configuration
-            timeout: Maximum seconds to wait for each chunk (None = no limit)
-            **kwargs: Override config parameters
-
-        Yields:
-            Text chunks as they are generated
-
-        Example:
-            >>> async for chunk in llm.stream("Tell me a story"):
-            >>>     print(chunk, end="", flush=True)
+        Raises:
+            asyncio.TimeoutError: no chunk arrived within ``timeout``.
         """
-        # Build config with overrides if kwargs provided
-        effective_config: Optional[GenerationConfig]
-        if kwargs:
-            effective_config = self._build_config(config, kwargs)
-        else:
-            effective_config = config
+        effective = self._build_config(config, kwargs) if kwargs else config
+        return _AsyncLLMStream(self, prompt, effective, timeout)
 
-        # Use a queue to bridge sync generator to async iterator
-        queue: asyncio.Queue[Union[str, None, Exception]] = asyncio.Queue()
-        loop = asyncio.get_running_loop()
-
-        async def producer() -> None:
-            """Run sync generator in thread and put items in queue."""
+    async def _run(self, fn: Callable[..., Response], *args: Any) -> Response:
+        """Run ``fn`` in a thread; on task cancellation, cancel generation and wait for it."""
+        fut = asyncio.ensure_future(asyncio.to_thread(fn, *args))
+        try:
+            return await asyncio.shield(fut)
+        except asyncio.CancelledError:
+            self._llm.cancel()
             try:
-
-                def generate_sync() -> None:
-                    for chunk in self._llm._generate_stream(prompt, effective_config):
-                        # Schedule putting item in queue from the thread
-                        asyncio.run_coroutine_threadsafe(queue.put(chunk), loop)
-                    # Signal completion
-                    asyncio.run_coroutine_threadsafe(queue.put(None), loop)
-
-                await asyncio.to_thread(generate_sync)
-            except Exception as e:
-                await queue.put(e)
-
-        # Start producer task
-        async with self._lock:
-            producer_task = asyncio.create_task(producer())
-
-            try:
-                while True:
-                    if timeout is not None:
-                        item = await asyncio.wait_for(queue.get(), timeout=timeout)
-                    else:
-                        item = await queue.get()
-                    if item is None:
-                        break
-                    if isinstance(item, Exception):
-                        raise item
-                    yield item
-            finally:
-                # Ensure producer completes; if it hasn't started yet or is
-                # still running, cancel it and suppress CancelledError.
-                if not producer_task.done():
-                    producer_task.cancel()
-                    try:
-                        await producer_task
-                    except asyncio.CancelledError:
-                        pass
-                else:
-                    # Retrieve (and discard) the result so any exception
-                    # doesn't become an unhandled task exception.
-                    try:
-                        producer_task.result()
-                    except Exception:
-                        pass
+                await fut
+            except Exception:
+                pass
+            raise
 
     async def generate_with_stats(self, prompt: str, config: Optional[GenerationConfig] = None) -> Response:
-        """
-        Generate text and return Response with detailed statistics.
-
-        This method is now equivalent to __call__ since Response always
-        includes stats. Kept for backward compatibility.
-
-        Args:
-            prompt: Input text prompt
-            config: Generation configuration
-
-        Returns:
-            Response object with text and statistics
-        """
+        """Same as ``__call__``. Kept for backward compatibility."""
         async with self._lock:
-            return cast(
-                Response,
-                await asyncio.to_thread(self._llm.generate_with_stats, prompt, config),
-            )
+            return await self._run(self._llm.generate_with_stats, prompt, config)
 
     async def chat(
         self,
@@ -2544,57 +1547,104 @@ class AsyncLLM:
         config: Optional[GenerationConfig] = None,
         template: Optional[str] = None,
     ) -> Response:
-        """
-        Generate a response from chat messages using the model's chat template.
-
-        Args:
-            messages: List of message dicts with 'role' and 'content' keys
-            config: Generation configuration (uses instance config if None)
-            template: Custom chat template name (e.g., "llama3", "chatml").
-                      If None, uses the model's default template.
-
-        Returns:
-            Response object with text and statistics
-
-        Example:
-            >>> messages = [
-            >>>     {"role": "system", "content": "You are helpful."},
-            >>>     {"role": "user", "content": "Hello!"}
-            >>> ]
-            >>> response = await llm.chat(messages)
-            >>> print(response)  # Works like a string
-            >>> print(response.stats)  # Access statistics
-        """
+        """Generate a reply to chat messages; see :meth:`LLM.chat`."""
+        prompt = self._llm._apply_template(messages, template)
         async with self._lock:
-            return cast(
-                Response,
-                await asyncio.to_thread(
-                    self._llm.chat,
-                    messages,
-                    config,
-                    False,  # stream=False
-                    template,
-                ),
-            )
+            return await self._run(self._llm.generate_with_stats, prompt, config)
 
     def get_chat_template(self, template_name: Optional[str] = None) -> str:
-        """
-        Get the chat template string from the loaded model.
-
-        Args:
-            template_name: Optional specific template name to retrieve
-
-        Returns:
-            Template string, or empty string if not found
-        """
+        """Return the chat template string for ``template_name`` (or the model's default)."""
         return self._llm.get_chat_template(template_name)
 
     def _build_config(self, base_config: Optional[GenerationConfig], overrides: Dict[str, Any]) -> GenerationConfig:
-        """Build a config with overrides applied."""
         config = base_config or self._llm.config
-        config_dict = config.to_dict()
-        config_dict.update(overrides)
-        return GenerationConfig(**config_dict)
+        return GenerationConfig(**{**config.to_dict(), **overrides})
+
+
+class _AsyncLLMStream:
+    """Async iterator for :meth:`AsyncLLM.stream`.
+
+    A class, not an async generator: dropping it after ``break`` closes it at
+    once, where an async generator would hold the lock until finalized.
+    """
+
+    def __init__(self, owner: AsyncLLM, prompt: str, config: Optional[GenerationConfig], timeout: Optional[float]):
+        self._owner = owner
+        self._prompt = prompt
+        self._config = config
+        self._timeout = timeout
+        self._it: Optional[Iterator[str]] = None
+        self._pending: Optional["asyncio.Future[Any]"] = None
+        self._locked = False
+        self._done = False
+
+    def __aiter__(self) -> "_AsyncLLMStream":
+        return self
+
+    async def __anext__(self) -> str:
+        if self._done:
+            raise StopAsyncIteration
+        loop = asyncio.get_running_loop()
+        try:
+            if self._it is None:
+                await self._owner._lock.acquire()
+                self._locked = True
+                llm = self._owner._llm
+                self._it = await asyncio.to_thread(
+                    lambda: cast(Iterator[str], llm(self._prompt, self._config, stream=True))
+                )
+            self._pending = loop.run_in_executor(None, next, self._it, None)
+            piece = await asyncio.wait_for(asyncio.shield(self._pending), self._timeout)
+            self._pending = None
+        except BaseException:
+            await self.aclose()
+            raise
+        if piece is None:
+            await self.aclose()
+            raise StopAsyncIteration
+        return cast(str, piece)
+
+    async def aclose(self) -> None:
+        """Stop generation and free the instance. Idempotent."""
+        if self._done:
+            return
+        self._done = True
+        try:
+            if self._pending is not None:
+                self._owner._llm.cancel()  # unblocks next() in the worker
+                try:
+                    await self._pending
+                except Exception:
+                    pass
+                self._pending = None
+            close = getattr(self._it, "close", None)
+            if close is not None:
+                await asyncio.to_thread(close)
+        finally:
+            self._release()
+
+    def _release(self) -> None:
+        if self._locked:
+            self._locked = False
+            self._owner._lock.release()
+
+    async def __aenter__(self) -> "_AsyncLLMStream":
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        await self.aclose()
+
+    def __del__(self) -> None:
+        if getattr(self, "_done", True):
+            return
+        self._done = True
+        if self._pending is None:
+            close = getattr(self._it, "close", None)
+            if close is not None:
+                close()  # cancels and joins the worker; brief
+        else:
+            self._owner._llm.cancel()  # the LLM stream frees itself when collected
+        self._release()
 
 
 async def complete_async(

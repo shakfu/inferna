@@ -25,6 +25,8 @@
 #include <vector>
 
 #include "llama.h"
+#include "common/arrays.hpp"
+#include "common/typing.hpp"
 #include "ggml-backend.h"  // ok here — this TU only sees llama.cpp's vendored copy
 #include "ggml-cpu.h"
 #include "gguf.h"
@@ -91,7 +93,7 @@ static auto with_gguf_file(nb::handle fileobj, nb::handle offset, const char* ki
 
 #define PARAM_PATH(WrapperT, FIELD, OWNED, NAME)                                    \
     .def_prop_rw(NAME,                                                              \
-        [](WrapperT& s) -> nb::object {                                             \
+        [](WrapperT& s) -> inferna::OptTyped<std::string> {                         \
             if (!s.p.FIELD) return nb::none();                                      \
             return nb::cast(std::string(s.p.FIELD));                                \
         },                                                                          \
@@ -721,15 +723,10 @@ struct OptParamFilter {
     ggml_opt_optimizer_type type;
     std::string error;                    // first reason this model cannot train
     const ggml_tensor* first = nullptr;   // first trained weight, for the AdamW device check
+    ggml_backend_dev_t first_dev = nullptr;
 };
 
-static ggml_backend_dev_t buffer_device(const ggml_tensor* t) {
-    return ggml_backend_buft_get_device(ggml_backend_buffer_get_type(t->buffer));
-}
-
-static bool on_host_device(const ggml_tensor* t) {
-    ggml_backend_dev_t dev = buffer_device(t);
-    if (!dev) return ggml_backend_buffer_is_host(t->buffer);
+static bool is_cpu_device(ggml_backend_dev_t dev) {
     auto type = ggml_backend_dev_type(dev);
     return type == GGML_BACKEND_DEVICE_TYPE_CPU || type == GGML_BACKEND_DEVICE_TYPE_ACCEL;
 }
@@ -745,15 +742,17 @@ static bool gpu_registered() {
 // ggml_opt allocates AdamW's m/v on the scheduler's first backend: the model's
 // first GPU when it has one. A step on another device writes to copies of m/v,
 // so momentum is silently dropped. Needs one device for all trained weights,
-// and not the CPU while a GPU is present.
-static std::string adamw_placement_error(OptParamFilter& f, const ggml_tensor* t) {
+// and not the CPU while a GPU is present. dev is the device that runs t's step.
+static std::string adamw_placement_error(OptParamFilter& f, const ggml_tensor* t, ggml_backend_dev_t dev) {
     if (!f.first) {
         f.first = t;
-        if (on_host_device(t) && gpu_registered())
-            return std::string("'") + t->name + "' is on the CPU while a GPU is present";
+        f.first_dev = dev;
+        if (is_cpu_device(dev) && gpu_registered())
+            return std::string("'") + t->name + "' (" + ggml_backend_buffer_name(t->buffer) +
+                ") is stepped on the CPU while a GPU is present";
         return {};
     }
-    if (buffer_device(t) != buffer_device(f.first))
+    if (dev != f.first_dev)
         return std::string("'") + t->name + "' (" + ggml_backend_buffer_name(t->buffer) + ") and '" +
             f.first->name + "' (" + ggml_backend_buffer_name(f.first->buffer) + ") are on different devices";
     return {};
@@ -763,9 +762,11 @@ static std::string adamw_placement_error(OptParamFilter& f, const ggml_tensor* t
 
 // Mirrors ggml_backend_sched_backend_from_buffer: the optimizer step updates the
 // weight in place, so some device must support both its buffer and the op.
-// Otherwise the scheduler aborts in opt_epoch (e.g. Metal without simdgroup reduction).
-static bool opt_step_runnable(const ggml_tensor* t, ggml_opt_optimizer_type type) {
-    if (!t->buffer) return true;
+// Returns the first such device in registry order (GPUs first, as the scheduler
+// ranks them), or nullptr, where the scheduler aborts in opt_epoch (e.g. Metal
+// without simdgroup reduction). Not the buffer type's device: CUDA_Host names
+// CUDA0, yet a discrete GPU cannot step it in place.
+static ggml_backend_dev_t opt_step_device(const ggml_tensor* t, ggml_opt_optimizer_type type) {
     ggml_init_params ip{ggml_tensor_overhead() * 8, nullptr, true};
     std::unique_ptr<ggml_context, decltype(&ggml_free)> ctx(ggml_init(ip), ggml_free);
     auto* a = const_cast<ggml_tensor*>(t);
@@ -785,9 +786,9 @@ static bool opt_step_runnable(const ggml_tensor* t, ggml_opt_optimizer_type type
     for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
         ggml_backend_dev_t dev = ggml_backend_dev_get(i);
         if (ggml_backend_dev_supports_buft(dev, buft) && ggml_backend_dev_supports_op(dev, node))
-            return true;
+            return dev;
     }
-    return false;
+    return nullptr;
 }
 
 // Python param_filter for llama_opt_init; llama.cpp offers it only F32 tensors.
@@ -804,7 +805,8 @@ static bool param_filter_cb(const ggml_tensor* t, void* ud) {
     if (!keep || !t->buffer || !strcmp(t->name, "token_embd.weight") || !strcmp(t->name, "rope_freqs.weight"))
         return keep;
     const bool adamw = f.type == GGML_OPT_OPTIMIZER_TYPE_ADAMW;
-    if (!opt_step_runnable(t, f.type)) {
+    ggml_backend_dev_t dev = opt_step_device(t, f.type);
+    if (!dev) {
         f.error = std::string("cannot train '") + t->name + "': no device can run " +
             (adamw ? "OPT_STEP_ADAMW" : "OPT_STEP_SGD") + " on its " + ggml_backend_buffer_name(t->buffer) +
             " buffer; " + (adamw ? "use optimizer='sgd' with n_gpu_layers=0, or " HIDE_GPU
@@ -812,7 +814,7 @@ static bool param_filter_cb(const ggml_tensor* t, void* ud) {
         return false;
     }
     if (adamw) {
-        std::string why = adamw_placement_error(f, t);
+        std::string why = adamw_placement_error(f, t, dev);
         if (!why.empty()) {
             f.error = "AdamW needs every trained weight on the model's first device, but " + why +
                 "; offload all layers, use optimizer='sgd', or " HIDE_GPU;
@@ -1232,7 +1234,7 @@ void inferna::init_llama(nb::module_& m) {
                 s.p.tensor_split = s.tensor_split_owned.data();
             })
         .def_prop_rw("progress_callback",
-            [](LlamaModelParamsW& s) -> nb::object {
+            [](LlamaModelParamsW& s) -> inferna::OptTyped<nb::callable> {
                 if (!s.progress_callback_obj || s.progress_callback_obj.is_none())
                     return nb::none();
                 return s.progress_callback_obj;
@@ -1505,7 +1507,7 @@ void inferna::init_llama(nb::module_& m) {
         .def(nb::init<>())
         PARAM_PATH(LlamaModelTensorBuftOverrideW, pattern, pattern_s, "pattern")
         .def_prop_rw("buft",
-            [](LlamaModelTensorBuftOverrideW& s) -> nb::object {
+            [](LlamaModelTensorBuftOverrideW& s) -> inferna::OptTyped<std::string> {
                 if (!s.buft_name_s) return nb::none();
                 return nb::cast(*s.buft_name_s);
             },
@@ -1580,7 +1582,7 @@ void inferna::init_llama(nb::module_& m) {
             }
             return std::vector<int>(tokens.begin(), tokens.begin() + n);
         }, "text"_a, "add_special"_a, "parse_special"_a)
-        .def("token_to_piece", [](LlamaVocabW& s, int token, int lstrip, bool special) -> nb::object {
+        .def("token_to_piece", [](LlamaVocabW& s, int token, int lstrip, bool special) -> inferna::Typed<nb::str> {
             // Byte-level BPE pieces can be partial UTF-8 sequences (lone
             // continuation bytes etc.). Decode with errors="replace" so a
             // single bad piece does not raise UnicodeDecodeError out of the
@@ -1630,7 +1632,7 @@ void inferna::init_llama(nb::module_& m) {
     // -------------------------------------------------------------------------
     nb::class_<LlamaAdapterLoraW>(m, "LlamaAdapterLora",
         "A loaded LoRA adapter handle. Construct via LlamaModel.lora_adapter_init.")
-        .def_prop_ro("model", [](LlamaAdapterLoraW& s){ return s.model_obj; })
+        .def_prop_ro("model", [](LlamaAdapterLoraW& s) -> inferna::Typed<LlamaModelW> { return s.model_obj; })
         .def_prop_ro("n_alora_invocation_tokens", [](LlamaAdapterLoraW& s){
             return llama_adapter_get_alora_n_invocation_tokens(s.ptr);
         })
@@ -1708,7 +1710,7 @@ void inferna::init_llama(nb::module_& m) {
                  nb::object name = nb::getattr(fileobj, "name", nb::none());
                  if (nb::isinstance<nb::str>(name)) w->path_model = nb::cast<std::string>(name);
                  w->initialize_cache();
-                 return nb::cast(w, nb::rv_policy::take_ownership);
+                 return inferna::own(w);
              },
              "fileobj"_a, "offset"_a = nb::none(), "params"_a = nb::none(), "verbose"_a = true,
              "Load a model from an open binary file or int fd, optionally at a byte "
@@ -1735,7 +1737,7 @@ void inferna::init_llama(nb::module_& m) {
                  w->verbose = verbose;
                  w->path_model = paths[0];
                  w->initialize_cache();
-                 return nb::cast(w, nb::rv_policy::take_ownership);
+                 return inferna::own(w);
              }, "paths"_a, "params"_a = nb::none(), "verbose"_a = true,
              "Load a model split across files, given in order. For names that follow "
              "the -00001-of-0000N.gguf pattern, the constructor finds the rest itself.")
@@ -1755,7 +1757,7 @@ void inferna::init_llama(nb::module_& m) {
                  w->ptr = ptr;
                  w->verbose = verbose;
                  w->initialize_cache();
-                 return nb::cast(w, nb::rv_policy::take_ownership);
+                 return inferna::own(w);
              }, "metadata"_a, "init_tensor"_a, "params"_a = nb::none(), "verbose"_a = true,
              "Create a model from GGUF metadata (architecture hyperparameters and "
              "tokenizer), without a weights file. init_tensor(name, shape) is called "
@@ -1771,13 +1773,13 @@ void inferna::init_llama(nb::module_& m) {
         .def_prop_ro("n_swa", [](LlamaModelW& s){ return llama_model_n_swa(s.ptr); },
                      "Sliding-window attention size; 0 without SWA.")
         .def_prop_ro("is_diffusion", [](LlamaModelW& s){ return (bool) llama_model_is_diffusion(s.ptr); })
-        .def("cls_label", [](LlamaModelW& s, uint32_t i) -> nb::object {
+        .def("cls_label", [](LlamaModelW& s, uint32_t i) -> inferna::OptTyped<std::string> {
             if (i >= llama_model_n_cls_out(s.ptr)) throw nb::index_error("classifier output index out of range");
             const char* l = llama_model_cls_label(s.ptr, i);
             if (!l) return nb::none();
             return nb::str(l);
         }, "i"_a, "Label of classifier output i, or None if the model has no labels.")
-        .def_prop_ro("path_model", [](LlamaModelW& s) -> nb::object {
+        .def_prop_ro("path_model", [](LlamaModelW& s) -> inferna::OptTyped<std::string> {
             if (s.path_model.empty()) return nb::none();
             return nb::cast(s.path_model);
         })
@@ -1813,7 +1815,7 @@ void inferna::init_llama(nb::module_& m) {
             auto* v = new LlamaVocabW{};
             v->ptr = llama_model_get_vocab(s.ptr);
             v->parent = self_obj;  // keep model alive while vocab view exists
-            return nb::cast(v, nb::rv_policy::take_ownership);
+            return inferna::own(v);
         })
         .def("lora_adapter_init", [](nb::object self_obj, const std::string& path_lora){
             LlamaModelW& s = nb::cast<LlamaModelW&>(self_obj);
@@ -1835,7 +1837,7 @@ void inferna::init_llama(nb::module_& m) {
             // The model owns the adapter (frees on dtor); don't double-free.
             w->owner = false;
             w->model_obj = self_obj;
-            return nb::cast(w, nb::rv_policy::take_ownership);
+            return inferna::own(w);
         })
         .def("lora_adapter_init_from_fileobj", [](nb::object self_obj, nb::object fileobj, nb::object offset){
             LlamaModelW& s = nb::cast<LlamaModelW&>(self_obj);
@@ -1849,7 +1851,7 @@ void inferna::init_llama(nb::module_& m) {
             w->ptr = a;
             w->owner = false;
             w->model_obj = self_obj;
-            return nb::cast(w, nb::rv_policy::take_ownership);
+            return inferna::own(w);
         }, "fileobj"_a, "offset"_a = nb::none(),
            "Load a LoRA adapter from an open binary file or int fd, optionally at "
            "a byte offset. Ownership is as for lora_adapter_init.")
@@ -2189,7 +2191,7 @@ void inferna::init_llama(nb::module_& m) {
              "backend sampling [EXPERIMENTAL]; see set_sampler().")
         .def_ro("verbose", &LlamaContextW::verbose)
         .def_rw("n_tokens", &LlamaContextW::n_tokens)
-        .def_prop_ro("model", [](LlamaContextW& s){ return s.model_obj; })
+        .def_prop_ro("model", [](LlamaContextW& s) -> inferna::Typed<LlamaModelW> { return s.model_obj; })
         .def("close", [](LlamaContextW& s){
             inferna::BusyScope busy(s.busy, LlamaContextW::kBusyMsg);
             s.free_ctx();
@@ -2538,27 +2540,27 @@ void inferna::init_llama(nb::module_& m) {
             return nb::steal<nb::dict>(PyDict_Copy(s.backend_samplers.ptr()));
         },
            "Chains attached for backend sampling, keyed by seq_id.")
-        .def("sampled_token_ith", [](LlamaContextW& s, int i) -> nb::object {
+        .def("sampled_token_ith", [](LlamaContextW& s, int i) -> inferna::OptTyped<int> {
             inferna::Use use(s);
             llama_token t = llama_get_sampled_token_ith(s.ptr, i);
             if (t == LLAMA_TOKEN_NULL) return nb::none();
             return nb::int_(t);
         }, "Backend-sampled token for output i, or None.")
-        .def("sampled_probs_ith", [](LlamaContextW& s, int i) -> nb::object {
+        .def("sampled_probs_ith", [](LlamaContextW& s, int i) -> inferna::OptTyped<std::vector<float>> {
             inferna::Use use(s);
             const float* d = llama_get_sampled_probs_ith(s.ptr, i);
             uint32_t n = llama_get_sampled_probs_count_ith(s.ptr, i);
             if (!d || !n) return nb::none();
             return nb::cast(std::vector<float>(d, d + n));
         }, "Backend probabilities for output i, aligned with sampled_candidates_ith().")
-        .def("sampled_logits_ith", [](LlamaContextW& s, int i) -> nb::object {
+        .def("sampled_logits_ith", [](LlamaContextW& s, int i) -> inferna::OptTyped<std::vector<float>> {
             inferna::Use use(s);
             const float* d = llama_get_sampled_logits_ith(s.ptr, i);
             uint32_t n = llama_get_sampled_logits_count_ith(s.ptr, i);
             if (!d || !n) return nb::none();
             return nb::cast(std::vector<float>(d, d + n));
         }, "Backend logits for output i, aligned with sampled_candidates_ith().")
-        .def("sampled_candidates_ith", [](LlamaContextW& s, int i) -> nb::object {
+        .def("sampled_candidates_ith", [](LlamaContextW& s, int i) -> inferna::OptTyped<std::vector<int>> {
             inferna::Use use(s);
             const llama_token* d = llama_get_sampled_candidates_ith(s.ptr, i);
             uint32_t n = llama_get_sampled_candidates_count_ith(s.ptr, i);
@@ -2675,7 +2677,7 @@ void inferna::init_llama(nb::module_& m) {
             int n = llama_vocab_n_tokens(llama_model_get_vocab(model.ptr));
             float* logits = llama_get_logits(s.ptr);
             if (!logits) throw std::invalid_argument("no logits available");
-            return std::vector<float>(logits, logits + n);
+            return inferna::owned_memview(logits, {(size_t) n});
         })
         .def("get_logits_ith", [](LlamaContextW& s, int i){
             inferna::Use use(s);
@@ -2683,7 +2685,7 @@ void inferna::init_llama(nb::module_& m) {
             int n = llama_vocab_n_tokens(llama_model_get_vocab(model.ptr));
             float* logits = llama_get_logits_ith(s.ptr, i);
             if (!logits) throw std::invalid_argument(std::to_string(i) + " is an invalid id");
-            return std::vector<float>(logits, logits + n);
+            return inferna::owned_memview(logits, {(size_t) n});
         })
         .def("get_embeddings", [](LlamaContextW& s){
             inferna::Use use(s);
@@ -2691,7 +2693,7 @@ void inferna::init_llama(nb::module_& m) {
             int n_embd = llama_model_n_embd_out(model.ptr);
             float* e = llama_get_embeddings(s.ptr);
             if (!e) throw std::invalid_argument("no embeddings available");
-            return std::vector<float>(e, e + n_embd);
+            return inferna::owned_memview(e, {(size_t) n_embd});
         })
         .def("get_embeddings_ith", [](LlamaContextW& s, int i){
             inferna::Use use(s);
@@ -2699,9 +2701,9 @@ void inferna::init_llama(nb::module_& m) {
             int n_embd = llama_model_n_embd_out(model.ptr);
             float* e = llama_get_embeddings_ith(s.ptr, i);
             if (!e) throw std::invalid_argument(std::to_string(i) + " is an invalid id");
-            return std::vector<float>(e, e + n_embd);
+            return inferna::owned_memview(e, {(size_t) n_embd});
         })
-        .def("get_embeddings_seq", [](LlamaContextW& s, int seq_id) -> nb::object {
+        .def("get_embeddings_seq", [](LlamaContextW& s, int seq_id) -> inferna::OptTyped<nb::memoryview> {
             inferna::Use use(s);
             float* e = llama_get_embeddings_seq(s.ptr, seq_id);
             if (!e) return nb::none();
@@ -2709,7 +2711,7 @@ void inferna::init_llama(nb::module_& m) {
             // the effective pooling type: params may say UNSPECIFIED (model default)
             int n = llama_pooling_type(s.ptr) == LLAMA_POOLING_TYPE_RANK
                 ? (int) llama_model_n_cls_out(model.ptr) : llama_model_n_embd_out(model.ptr);
-            return nb::cast(std::vector<float>(e, e + n));
+            return inferna::owned_memview(e, {(size_t) n});
         }, "seq_id"_a,
            "Pooled embedding for seq_id, or None when pooling_type is NONE. With "
            "RANK pooling, returns the n_cls_out classifier scores.")
@@ -2770,7 +2772,7 @@ void inferna::init_llama(nb::module_& m) {
             w->ptr = llama_sampler_chain_get(s.ptr, i);
             w->owner = false;  // the chain frees it
             w->parent = self_obj;
-            return nb::cast(w, nb::rv_policy::take_ownership);
+            return inferna::own(w);
         }, "i"_a, "Link i as a view owned by this chain.")
         .def("chain_remove", [](LlamaSamplerW& s, int i){
             inferna::BusyScope busy(sampler_busy(s), LlamaSamplerW::kBusyMsg);
@@ -2783,7 +2785,7 @@ void inferna::init_llama(nb::module_& m) {
             w->ptr = llama_sampler_chain_remove(s.ptr, i);
             w->owner = true;  // ownership moves out of the chain
             w->keepalive = s.keepalive;
-            return nb::cast(w, nb::rv_policy::take_ownership);
+            return inferna::own(w);
         }, "i"_a, "Detach link i and return it; the caller now owns it.")
         .def("copy_state_from", [](LlamaSamplerW& s, LlamaSamplerW& src){
             inferna::BusyScope busy(sampler_busy(s), LlamaSamplerW::kBusyMsg);
@@ -2825,7 +2827,7 @@ void inferna::init_llama(nb::module_& m) {
             w->owner = true;
             w->keepalive = s.keepalive;
             if (PyErr_Occurred()) { delete w; throw nb::python_error(); }
-            return nb::cast(w, nb::rv_policy::take_ownership);
+            return inferna::own(w);
         }, "Copy of this sampler with its state. A clone is never bound to a context.")
         .def("get_seed", [](LlamaSamplerW& s){ inferna::BusyScope busy(sampler_busy(s), LlamaSamplerW::kBusyMsg); return llama_sampler_get_seed(s.ptr); })
         .def("add_greedy", [](LlamaSamplerW& s){
@@ -3015,7 +3017,7 @@ void inferna::init_llama(nb::module_& m) {
         if (g_log_cb.get().is_valid()) llama_log_set(nullptr, nullptr);
         g_log_cb.set(nb::object());
     }));
-    m.def("get_log_callback", []() -> nb::object {
+    m.def("get_log_callback", []() -> inferna::OptTyped<nb::callable> {
         ggml_log_callback cb = nullptr;
         void* ud = nullptr;
         llama_log_get(&cb, &ud);
@@ -3158,12 +3160,12 @@ void inferna::init_llama(nb::module_& m) {
             if (name == llama_load_mode_name((llama_load_mode) m)) return m;
         throw std::invalid_argument("unknown load mode '" + name + "'");
     }, "name"_a, "LLAMA_LOAD_MODE_* value for a name from llama_load_mode_name().");
-    m.def("gguf_type_name", [](int type) -> nb::object {
+    m.def("gguf_type_name", [](int type) -> inferna::OptTyped<std::string> {
         const char* n = gguf_type_name((gguf_type) type);
         if (!n) return nb::none();
         return nb::str(n);
     }, "type"_a, "Name of a GGUF_TYPE_* value, e.g. 'u32', or None.");
-    m.def("llama_model_meta_key_str", [](int key) -> nb::object {
+    m.def("llama_model_meta_key_str", [](int key) -> inferna::OptTyped<std::string> {
         const char* k = llama_model_meta_key_str((llama_model_meta_key) key);
         if (!k) return nb::none();
         return nb::str(k);
@@ -3175,7 +3177,7 @@ void inferna::init_llama(nb::module_& m) {
         return std::string(buf.data(), n);
     }, "path_prefix"_a, "split_no"_a, "split_count"_a,
        "Split file name for 0-based split_no: ('/m/model', 1, 4) -> '/m/model-00002-of-00004.gguf'.");
-    m.def("llama_split_prefix", [](const std::string& path, int split_no, int split_count) -> nb::object {
+    m.def("llama_split_prefix", [](const std::string& path, int split_no, int split_count) -> inferna::OptTyped<std::string> {
         std::vector<char> buf(path.size() + 1);
         int n = llama_split_prefix(buf.data(), buf.size(), path.c_str(), split_no, split_count);
         if (n <= 0) return nb::none();
@@ -3217,7 +3219,7 @@ void inferna::init_llama(nb::module_& m) {
             w->p.token[i]    = tokens[i];
         }
         if (n > 0) w->p.logits[n - 1] = true;
-        return nb::cast(w, nb::rv_policy::take_ownership);
+        return inferna::own(w);
     }, "tokens"_a, "n_past"_a = 0,
        "Build a single-sequence LlamaBatch from a token list, with positions "
        "starting at n_past and only the last token's logits enabled.");
@@ -3362,7 +3364,7 @@ void inferna::init_llama(nb::module_& m) {
             w->ptr = gguf_init_empty();
             if (!w->ptr) { delete w; throw std::bad_alloc(); }
             w->owner = true;
-            return nb::cast(w, nb::rv_policy::take_ownership);
+            return inferna::own(w);
         })
         .def_static("from_file", [](const std::string& filename, bool no_alloc){
             auto* w = new GGUFContextW();
@@ -3375,7 +3377,7 @@ void inferna::init_llama(nb::module_& m) {
                 throw std::runtime_error("Failed to load GGUF file: " + filename);
             }
             w->owner = true;
-            return nb::cast(w, nb::rv_policy::take_ownership);
+            return inferna::own(w);
         }, "filename"_a, "no_alloc"_a = true)
         .def_static("from_fileobj", [](nb::object fileobj, nb::object offset, bool no_alloc){
             gguf_init_params params{};
@@ -3388,7 +3390,7 @@ void inferna::init_llama(nb::module_& m) {
             auto* w = new GGUFContextW();
             w->ptr = ptr;
             w->owner = true;
-            return nb::cast(w, nb::rv_policy::take_ownership);
+            return inferna::own(w);
         }, "fileobj"_a, "offset"_a = nb::none(), "no_alloc"_a = true,
            "Load GGUF metadata from an open binary file or int fd, optionally at a "
            "byte offset. data_offset is relative to the start of that file. The "
@@ -3415,7 +3417,7 @@ void inferna::init_llama(nb::module_& m) {
             gguf_check_key(s, key_id);
             return (int) gguf_get_kv_type(gguf_open(s), key_id);
         })
-        .def("get_value", [gguf_get_array_value](GGUFContextW& s, const std::string& key) -> nb::object {
+        .def("get_value", [gguf_get_array_value](GGUFContextW& s, const std::string& key) -> inferna::Typed<nb::any> {
             int64_t key_id = gguf_find_key(gguf_open(s), key.c_str());
             if (key_id < 0) throw nb::key_error(("Key not found: " + key).c_str());
             int vtype = (int) gguf_get_kv_type(gguf_open(s), key_id);

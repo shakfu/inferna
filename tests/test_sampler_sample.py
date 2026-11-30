@@ -83,7 +83,14 @@ class TestMatchesUpstream:
         ours, ref = _chain(*links), _chain(*links)
         ctx_ours = _decoded(model, tokens, samplers={0: ours})
         ctx_ref = _decoded(model, tokens, samplers={0: ref})
-        assert ours.sample(ctx_ours, -1) == ref._sample_upstream(ctx_ref, -1)
+        got, want = ours.sample(ctx_ours, -1), ref._sample_upstream(ctx_ref, -1)
+        backend = ctx_ours.sampled_token_ith(-1)
+        if backend is not None:  # fully offloaded: both return the token the backend chose
+            assert (got, want) == (backend, ctx_ref.sampled_token_ith(-1))
+        # GPU top_k returns candidates unordered (CUDA: CUB DeviceTopK), so an
+        # offloaded dist picks differently per context; a CPU stage sorts them first.
+        if backend is None or not cy.llama_supports_gpu_offload():
+            assert got == want
 
 
 class TestRaisesInsteadOfAborting:
