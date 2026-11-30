@@ -37,7 +37,9 @@ jobs:
     if: inputs.enabled
     name: CUDA 12.4${{ inputs.wheel_kind != 'stable' && format(' {0}', inputs.wheel_kind) || '' }} - Linux x86_64 (${{ inputs.link_mode }})
     runs-on: ubuntu-22.04
-    timeout-minutes: 90
+    # a deps-cache miss compiles ggml-cuda for llama.cpp, whisper.cpp and
+    # stable-diffusion.cpp: over 90 min before the wheel build (2026-11-30)
+    timeout-minutes: 180
     env:
       CIBW_BUILD: ${{ inputs.cibw_build }}
       # cibuildwheel skips cp3xxt selectors unless free-threading is enabled

@@ -178,6 +178,12 @@ jobs:
         env:
           CIBW_BUILD: "cp313t-* cp314t-*"
           CIBW_ENABLE: cpython-freethreading
+          # the dev group pulls twine and mypy, whose deps (cryptography,
+          # pydantic-core, nh3) publish no cp313t wheels
+          CIBW_TEST_GROUPS: test
+          # no numpy wheel exists for cp314t on manylinux2014 (pyproject.toml);
+          # ft_smoke_test runs tests/ft on that wheel outside the container
+          CIBW_TEST_SKIP: "cp314t-manylinux_*"
           CIBW_ENVIRONMENT_PASS_LINUX: >-
             CCACHE_DIR
             CCACHE_DEPEND

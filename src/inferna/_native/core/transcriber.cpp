@@ -10,7 +10,7 @@ namespace inferna::core {
 
 namespace {
 
-constexpr int64_t kSamplesPerMs = WHISPER_SAMPLE_RATE / 1000;
+constexpr size_t kSamplesPerMs = WHISPER_SAMPLE_RATE / 1000;
 
 struct Run {
     Transcriber* self;

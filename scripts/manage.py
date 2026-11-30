@@ -1729,7 +1729,8 @@ class LlamaCppBuilder(GgmlBuilder):
         # With GGML_BACKEND_DL=True, backends are separate plugin targets
         # that are not transitive dependencies of llama.  Build them explicitly.
         # ggml-cpu is always needed; GPU backends are conditional.
-        targets = ["llama", "mtmd", "ggml-cpu"]
+        # llama-common: chat templates for inferna.core (CMakeLists requires it).
+        targets = ["llama", "llama-common", "mtmd", "ggml-cpu"]
         targets.extend(f"ggml-{short}" for short in self.enabled_backends_from_options(backend_options))
         self.cmake_build_targets(build_dir=self.build_dir, targets=targets, release=True)
 

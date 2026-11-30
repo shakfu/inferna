@@ -15,7 +15,13 @@ import gc
 import json
 
 import pytest
-from pydantic import BaseModel
+
+try:
+    from pydantic import BaseModel
+except ImportError:  # optional; e.g. no pydantic-core wheel for cp313t
+    BaseModel = None  # type: ignore[assignment,misc]
+
+needs_pydantic = pytest.mark.skipif(BaseModel is None, reason="pydantic not installed")
 
 from inferna import LLM
 from inferna._internal.structured import (
@@ -71,6 +77,7 @@ class TestCompileBasic:
         assert c1 is c2  # identity, courtesy of lru_cache
 
 
+@needs_pydantic
 class TestCompilePydantic:
     def test_pydantic_shorthand(self) -> None:
         class M(BaseModel):
@@ -162,6 +169,7 @@ class TestResponseFormatLive:
         assert isinstance(r.parsed["city"], str)
         assert isinstance(r.parsed["population"], int)
 
+    @needs_pydantic
     def test_pydantic_shorthand_mode(self, llm: LLM) -> None:
         class Person(BaseModel):
             name: str
