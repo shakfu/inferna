@@ -86,7 +86,7 @@ GPU variants are separate PyPI packages, dynamically linked, Linux x86_64 only:
 
 ```sh
 pip install inferna-cuda12   # NVIDIA GPU (CUDA 12.4)
-pip install inferna-rocm     # AMD GPU (ROCm 6.3, requires glibc >= 2.35)
+pip install inferna-rocm     # AMD GPU (ROCm 7.2, requires glibc >= 2.35)
 pip install inferna-sycl     # Intel GPU (oneAPI SYCL 2025.3)
 pip install inferna-vulkan   # Vulkan
 ```
@@ -480,7 +480,7 @@ The wheels below are `cp312-abi3`.
 | `inferna` | CPU | Windows | x86_64 | static |
 | `inferna` | Metal | macOS | arm64 | static |
 | `inferna-cuda12` | CUDA 12.4 | Linux | x86_64 | dynamic |
-| `inferna-rocm` | ROCm 6.3 | Linux | x86_64 | dynamic |
+| `inferna-rocm` | ROCm 7.2 | Linux | x86_64 | dynamic |
 | `inferna-sycl` | SYCL (oneAPI 2025.3) | Linux | x86_64 | dynamic |
 | `inferna-vulkan` | Vulkan | Linux | x86_64 | dynamic |
 

@@ -97,11 +97,12 @@ def test_unknown_backend_tag_raises():
         ),
         (
             "inferna_rocm",
+            # ROCm 7.2 sonames; the run above built against 6.3 (.so.6/.2/.4).
             [
-                "libamdhip64.so.6",
+                "libamdhip64.so.7",
                 "libgomp.so.1",
-                "libhipblas.so.2",
-                "librocblas.so.4",
+                "libhipblas.so.3",
+                "librocblas.so.5",
             ],
         ),
     ],

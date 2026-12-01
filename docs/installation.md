@@ -45,7 +45,7 @@ GPU variants are available on PyPI as separate packages (dynamically linked, Lin
 
 ```bash
 pip install inferna-cuda12   # NVIDIA GPU (CUDA 12.4)
-pip install inferna-rocm     # AMD GPU (ROCm 6.3, requires glibc >= 2.35)
+pip install inferna-rocm     # AMD GPU (ROCm 7.2, requires glibc >= 2.35)
 pip install inferna-sycl     # Intel GPU (oneAPI SYCL 2025.3)
 pip install inferna-vulkan   # Cross-platform GPU (Vulkan)
 ```

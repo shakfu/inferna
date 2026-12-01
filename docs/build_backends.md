@@ -248,17 +248,17 @@ make build
 
 **Requirements:**
 
-- AMD GPU with ROCm support (gfx90a, gfx942, gfx1100, or newer)
+- AMD GPU with ROCm support (gfx90a, gfx942, gfx1100, gfx1200, gfx1201, or newer)
 
-- ROCm 6.3+ installed
+- ROCm 7.2+ installed
 
 **Install ROCm:**
 
 ```bash
 # Ubuntu 22.04+
 sudo apt-get update
-wget https://repo.radeon.com/amdgpu-install/6.3.3/ubuntu/jammy/amdgpu-install_6.3.60303-1_all.deb
-sudo apt-get install -y ./amdgpu-install_6.3.60303-1_all.deb
+wget https://repo.radeon.com/amdgpu-install/7.2.4/ubuntu/jammy/amdgpu-install_7.2.4.70204-1_all.deb
+sudo apt-get install -y ./amdgpu-install_7.2.4.70204-1_all.deb
 sudo amdgpu-install --usecase=rocm
 
 # Verify installation

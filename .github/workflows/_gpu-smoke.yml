@@ -15,6 +15,8 @@ name: _gpu-smoke
 #   - the wheel contents look right (expected top-level package, no
 #     stray files)
 #   - on Windows, every bundled ggml-*.dll loads (needs no GPU)
+#   - for ROCm, every bundled libggml-*.so loads against the ROCm 7.2.4
+#     runtime libraries (needs no GPU)
 # Actual GPU-backed inference is exercised by users on real hardware.
 
 on:
@@ -270,6 +272,60 @@ jobs:
           # means the glob no longer matches the wheel layout.
           if not loaded:
               print('::warning::no ggml-*.dll found under inferna*.libs')
+          if failed:
+              sys.exit(1)
+          "
+
+      # The wheel excludes the ROCm libraries (WHEEL_REPAIR_EXCLUDES_LINUX in
+      # scripts/manage.py), so this catches a soname that differs from the
+      # runtime users install. Ported from cyllama.
+      - name: Install ROCm 7.2.4 runtime
+        if: steps.check.outputs.skip != 'true' && matrix.backend == 'rocm'
+        shell: bash
+        run: |
+          curl -fsSL https://repo.radeon.com/rocm/rocm.gpg.key | gpg --dearmor | sudo tee /etc/apt/keyrings/rocm.gpg > /dev/null
+          echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/rocm.gpg] https://repo.radeon.com/rocm/apt/7.2.4 noble main" \
+            | sudo tee /etc/apt/sources.list.d/rocm.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libnuma1 libelf1 libdrm-amdgpu1 libzstd1 zlib1g
+          # A full install is mostly GPU kernel data in hipblaslt, rocblas and
+          # rocsolver. Extract only the shared libraries.
+          ROCM="$RUNNER_TEMP/rocm"
+          mkdir -p "$ROCM" "$RUNNER_TEMP/rocm-debs"
+          cd "$RUNNER_TEMP/rocm-debs"
+          apt-get download hip-runtime-amd hsa-rocr comgr rocprofiler-register hipblas hipblaslt rocblas rocsolver
+          for deb in ./*.deb; do
+            dpkg-deb --fsys-tarfile "$deb" | tar -x -C "$ROCM" --wildcards '*/lib/lib*.so*'
+          done
+          echo "LD_LIBRARY_PATH=$(printf '%s:' "$ROCM"/opt/rocm-*/lib)$LD_LIBRARY_PATH" >> "$GITHUB_ENV"
+
+      # ctypes loads with RTLD_NOW, so a missing soname or symbol fails here.
+      - name: Smoke test - library link (ROCm)
+        if: steps.check.outputs.skip != 'true' && matrix.backend == 'rocm'
+        shell: bash
+        run: |
+          source smoke-venv/bin/activate
+          python -c "
+          import ctypes, glob, os, site, sys
+          loaded, failed = [], []
+          for sp in site.getsitepackages():
+              for libs in glob.glob(os.path.join(sp, 'inferna*.libs')):
+                  for so in sorted(glob.glob(os.path.join(libs, 'libggml-*.so*'))):
+                      try:
+                          ctypes.CDLL(so)
+                      except OSError as e:
+                          failed.append((so, str(e)))
+                      else:
+                          loaded.append(so)
+                          print(f'OK   {so}')
+          for s, e in failed:
+              print(f'FAIL {s}: {e}', file=sys.stderr)
+          # Static builds bundle no libggml-*.so; a dynamic build must have ggml-hip.
+          if not loaded and not failed:
+              print('::warning::no libggml-*.so found under inferna*.libs')
+          elif not any('ggml-hip' in s for s in loaded + [f for f, _ in failed]):
+              print('::error::no libggml-hip under inferna*.libs', file=sys.stderr)
+              sys.exit(1)
           if failed:
               sys.exit(1)
           "

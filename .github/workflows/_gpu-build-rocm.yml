@@ -1,6 +1,6 @@
 name: _gpu-build-rocm
 
-# Reusable workflow: builds ROCm 6.3 wheels for rocm-linux-x86_64.
+# Reusable workflow: builds ROCm 7.2 wheels for rocm-linux-x86_64.
 # Called by build-gpu-wheels-abi3.yml.
 # Do not invoke directly — `workflow_call` only.
 
@@ -35,7 +35,7 @@ on:
 jobs:
   build:
     if: inputs.enabled
-    name: ${{ inputs.wheel_kind == 'abi3' && 'ROCm 6.3 abi3' || 'ROCm 6.3' }} - rocm-linux-x86_64 (${{ inputs.link_mode }})
+    name: ${{ inputs.wheel_kind == 'abi3' && 'ROCm 7.2 abi3' || 'ROCm 7.2' }} - rocm-linux-x86_64 (${{ inputs.link_mode }})
     runs-on: ubuntu-22.04
     timeout-minutes: 150
     env:
@@ -114,7 +114,7 @@ jobs:
             GGML_HIP=1
             GGML_METAL=0
             HIP_PATH=/opt/rocm
-            CMAKE_HIP_ARCHITECTURES="gfx90a;gfx942;gfx1100"
+            CMAKE_HIP_ARCHITECTURES="gfx90a;gfx942;gfx1100;gfx1200;gfx1201"
             PATH=/opt/rocm/bin:$PATH
             LD_LIBRARY_PATH=/opt/rocm/lib:$LD_LIBRARY_PATH
             LIBRARY_PATH=/usr/lib/gcc/x86_64-redhat-linux/8:$LIBRARY_PATH
