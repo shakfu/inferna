@@ -65,11 +65,11 @@ ls thirdparty/llama.cpp/include/
 
 ### Free-threaded Python installs the wrong wheel or builds from source
 
-**Cause:** Free-threaded interpreters (3.13t, 3.14t) cannot load `cp312-abi3` wheels. The GitHub release carries `cp313t` and `cp314t` wheels for:
+**Cause:** Free-threaded interpreters (3.14t, 3.15t) cannot load `cp312-abi3` wheels. The GitHub release carries free-threaded wheels for:
 
-- CPU (Linux, Windows)
-- Metal (macOS arm64)
-- CUDA 12.4 (Linux)
+- CPU (Linux, Windows): `cp314t`, `cp315t`
+- Metal (macOS arm64): `cp314t`, `cp315t`
+- CUDA 12.4 (Linux): `cp314t` only
 
 **Solution:** Install one of those wheels from the [GitHub release](https://github.com/shakfu/inferna/releases). For other GPU backends, use a GIL interpreter (3.12+). Check the interpreter:
 

@@ -26,7 +26,6 @@
 
 - [ ] Structured logging system (JSON output option) #medium-priority
 
-
 - [ ] **Composite actions for repeated toolchain setup** -- llama.cpp factors into `.github/actions/{windows-setup-cuda,linux-setup-vulkan,windows-setup-rocm,unarchive-tar,get-tag-name}/action.yml` and reuses them across `build-vulkan.yml`, `release.yml`, `build-cache.yml`. inferna duplicates the Vulkan-SDK pwsh install (~15 lines) and a version-reading Python snippet (`build-cibw.yml:234-239`, `build-gpu-wheels.yml:664-670`). Extract `.github/actions/setup-vulkan-windows` and `.github/actions/get-version` #ci-workflows
 
 - [ ] **Reusable `workflow_call` smoke-test** -- inferna's wheel-find + venv + import + inference block is duplicated across all three workflow files with minor variations. Wrap `scripts/rwt.py` in `.github/workflows/_smoke-test.yml` with `on: workflow_call` (inputs: `artifact-name`, `runs-on`, `run-inference`) and delete ~200 lines of duplication #ci-workflows
@@ -112,4 +111,3 @@
 - [ ] **Whisper language-detection confidence.** `WhisperContext.full_lang_id()` returns the id; pair with the score so callers can threshold. #p4-nice-to-have
 
 - [ ] **Tighten GBNF whitespace rule.** The grammar's `space ::= | " " | "\n"{1,2} [ \t]{0,20}` allows up to 22 whitespace chars per separator. Sampling can drown in pretty-print whitespace, occasionally truncating mid-structure under `max_tokens`. Tighten upstream in `inferna.utils.json_schema_to_grammar` and confirm no regression in the structured-output tests. #p4-nice-to-have
-

@@ -1,8 +1,8 @@
 name: build-cibw-abi3
 
 # Release build for the CPU/Metal wheels. Produces one wheel per platform
-# tagged cp312-abi3-<plat>, importable on CPython 3.12+, plus cp313t and
-# cp314t wheels for the free-threaded interpreters, which abi3 does not cover.
+# tagged cp312-abi3-<plat>, importable on CPython 3.12+, plus cp314t and
+# cp315t wheels for the free-threaded interpreters, which abi3 does not cover.
 #
 # Builds with INFERNA_ABI3=ON (see docs/dev/abi3.md).
 #
@@ -74,7 +74,7 @@ jobs:
           evict-old-files: 1d
 
       - name: Build abi3 wheels
-        uses: pypa/cibuildwheel@v3.4.1
+        uses: pypa/cibuildwheel@v4.3.5
         env:
           CIBW_PLATFORM: ${{ matrix.platform || 'auto' }}
           CIBW_ARCHS: ${{ matrix.archs || 'auto' }}
@@ -174,16 +174,15 @@ jobs:
           evict-old-files: 1d
 
       - name: Build free-threaded wheels
-        uses: pypa/cibuildwheel@v3.4.1
+        uses: pypa/cibuildwheel@v4.3.5
         env:
-          CIBW_BUILD: "cp313t-* cp314t-*"
-          CIBW_ENABLE: cpython-freethreading
+          CIBW_BUILD: "cp314t-* cp315t-*"
           # the dev group pulls twine and mypy, whose deps (cryptography,
-          # pydantic-core, nh3) publish no cp313t wheels
+          # pydantic-core, nh3) lag in publishing free-threaded wheels
           CIBW_TEST_GROUPS: test
-          # no numpy wheel exists for cp314t on manylinux2014 (pyproject.toml);
+          # numpy has no manylinux2014 wheel for 3.14+ (pyproject.toml);
           # ft_smoke_test runs tests/ft on that wheel outside the container
-          CIBW_TEST_SKIP: "cp314t-manylinux_*"
+          CIBW_TEST_SKIP: "cp314t-manylinux_* cp315t-manylinux_*"
           CIBW_ENVIRONMENT_PASS_LINUX: >-
             CCACHE_DIR
             CCACHE_DEPEND
@@ -218,7 +217,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [linux-intel, macos-arm, windows-intel]
-        python: ["3.12", "3.13", "3.14"]
+        python: ["3.12", "3.13", "3.14", "3.15"]
         include:
           - os: linux-intel
             runs-on: ubuntu-24.04
@@ -390,7 +389,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [linux-intel, macos-arm, windows-intel]
-        python: ["3.13t", "3.14t"]
+        python: ["3.14t", "3.15t"]
         include:
           - os: linux-intel
             runs-on: ubuntu-24.04

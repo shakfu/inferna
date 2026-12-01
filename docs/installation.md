@@ -4,7 +4,7 @@ This guide covers installing inferna on different platforms.
 
 ## Requirements
 
-- Python 3.12 or later, or free-threaded CPython 3.13t or 3.14t
+- Python 3.12 or later, or free-threaded CPython 3.14t or 3.15t
 
 - C++ compiler (clang or gcc)
 
@@ -55,7 +55,7 @@ All GPU variants install the same `inferna` Python package -- only the compiled 
 ### Wheel formats
 
 - PyPI: one `cp312-abi3` wheel per platform. It imports on Python 3.12 and later with the GIL.
-- GitHub release only: free-threaded `cp313t` and `cp314t` wheels for CPU (Linux, Windows), Metal (macOS arm64) and CUDA 12.4 (Linux).
+- GitHub release only: free-threaded `cp314t` and `cp315t` wheels for CPU (Linux, Windows) and Metal (macOS arm64), and `cp314t` wheels for CUDA 12.4 (Linux).
 - GitHub release only: Windows CUDA 12.4 and Vulkan wheels.
 
 See [README: Python version and wheels](https://github.com/shakfu/inferna#python-version-and-wheels).

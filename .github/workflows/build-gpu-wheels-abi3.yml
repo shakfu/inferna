@@ -3,7 +3,7 @@ name: build-gpu-wheels-abi3
 # Release build for the GPU wheels (abi3, cp312-*; see docs/dev/abi3.md).
 # Dispatches to the per-backend reusable workflows `_gpu-build-*.yml`:
 #   - cibw_build narrowed to "cp312-*"
-#   - cibw_version pinned to "3.4.1"
+#   - cibw_version pinned to "4.3.5"
 #   - wheel_kind set to "abi3" (controls artifact + cache key prefix)
 #   - extra_cibw_env injects SKBUILD_CMAKE_DEFINE / SKBUILD_WHEEL_PY_API
 #
@@ -110,7 +110,7 @@ jobs:
     uses: ./.github/workflows/_gpu-build-cuda.yml
     with:
       wheel_kind: abi3
-      cibw_version: "3.4.1"
+      cibw_version: "4.3.5"
       cibw_build: "cp312-*"
       link_mode: ${{ inputs.link_mode || 'dynamic' }}
       enabled: true
@@ -122,7 +122,7 @@ jobs:
     uses: ./.github/workflows/_gpu-build-rocm.yml
     with:
       wheel_kind: abi3
-      cibw_version: "3.4.1"
+      cibw_version: "4.3.5"
       cibw_build: "cp312-*"
       link_mode: ${{ inputs.link_mode || 'dynamic' }}
       enabled: true
@@ -134,7 +134,7 @@ jobs:
     uses: ./.github/workflows/_gpu-build-sycl.yml
     with:
       wheel_kind: abi3
-      cibw_version: "3.4.1"
+      cibw_version: "4.3.5"
       cibw_build: "cp312-*"
       link_mode: ${{ inputs.link_mode || 'dynamic' }}
       enabled: true
@@ -146,7 +146,7 @@ jobs:
     uses: ./.github/workflows/_gpu-build-vulkan-linux.yml
     with:
       wheel_kind: abi3
-      cibw_version: "3.4.1"
+      cibw_version: "4.3.5"
       cibw_build: "cp312-*"
       link_mode: ${{ inputs.link_mode || 'dynamic' }}
       enabled: true
@@ -158,7 +158,7 @@ jobs:
     uses: ./.github/workflows/_gpu-build-vulkan-windows.yml
     with:
       wheel_kind: abi3
-      cibw_version: "3.4.1"
+      cibw_version: "4.3.5"
       cibw_build: "cp312-*"
       link_mode: ${{ inputs.link_mode || 'dynamic' }}
       enabled: true
@@ -170,7 +170,7 @@ jobs:
     uses: ./.github/workflows/_gpu-build-cuda-windows.yml
     with:
       wheel_kind: abi3
-      cibw_version: "3.4.1"
+      cibw_version: "4.3.5"
       cibw_build: "cp312-*"
       link_mode: ${{ inputs.link_mode || 'dynamic' }}
       enabled: true

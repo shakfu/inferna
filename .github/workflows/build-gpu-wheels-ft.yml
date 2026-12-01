@@ -1,6 +1,6 @@
 name: build-gpu-wheels-ft
 
-# Free-threaded (cp313t, cp314t) GPU wheels. A backend is listed here only
+# Free-threaded (cp314t) GPU wheels. A backend is listed here only
 # after tests/ft has passed on that backend's hardware; the record is
 # docs/dev/ft-gpu.md. Stock runners have no GPU, so CI cannot run that gate.
 # Other backends stay GIL-only (build-gpu-wheels-abi3.yml) until verified.
@@ -63,8 +63,9 @@ jobs:
     uses: ./.github/workflows/_gpu-build-cuda.yml
     with:
       wheel_kind: ft
-      cibw_version: "3.4.1"
-      cibw_build: "cp313t-* cp314t-*"
+      cibw_version: "4.3.5"
+      # cp315t waits for tests/ft on the hardware, as each backend did
+      cibw_build: "cp314t-*"
       link_mode: ${{ inputs.link_mode || 'dynamic' }}
       enabled: true
 

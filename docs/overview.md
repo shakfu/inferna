@@ -20,7 +20,7 @@
 
 - **Batch processing** - Decode several prompts in one batch
 
-- **Free-threading** - Supports CPython 3.13t and 3.14t; one `Model` serves sessions on several threads
+- **Free-threading** - Supports CPython 3.14t and 3.15t; one `Model` serves sessions on several threads
 
 - **GPU acceleration** - Metal (macOS), CUDA (NVIDIA), ROCm (AMD), Vulkan (cross-platform), SYCL (Intel) and OpenCL backends
 

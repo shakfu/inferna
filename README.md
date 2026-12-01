@@ -8,7 +8,7 @@ Inferna runs local text, speech, and image models from Python. It wraps three C+
 
 - **[stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)** - image and video generation
 
-The bindings use [nanobind](https://github.com/wjakob/nanobind) and build as one extension, `inferna._native`. Generation, transcription and embedding run in C++ without the GIL, and the package supports free-threaded CPython 3.13t and 3.14t. It has no required Python dependencies.
+The bindings use [nanobind](https://github.com/wjakob/nanobind) and build as one extension, `inferna._native`. Generation, transcription and embedding run in C++ without the GIL, and the package supports free-threaded CPython 3.14t and 3.15t. It has no required Python dependencies.
 
 Agents, RAG, framework integrations, and the Python and embedded servers are in [cyllama](https://github.com/shakfu/cyllama).
 
@@ -16,20 +16,35 @@ Agents, RAG, framework integrations, and the Python and embedded servers are in 
 
 ## Relation to cyllama
 
-Inferna started as a nanobind rewrite of [cyllama](https://github.com/shakfu/cyllama), a [Cython](https://cython.org/) wrapper of the same `.cpp` stack. Both projects are maintained. They pin the same upstream revisions and share their build scaffolding. Both publish `cp312-abi3` wheels.
+Inferna started as a nanobind rewrite of [cyllama](https://github.com/shakfu/cyllama), a [Cython](https://cython.org/) wrapper of the same `.cpp` stack. Both projects are maintained. Both track llama.cpp: they pin the same llama.cpp, whisper.cpp and stable-diffusion.cpp revisions, and their version numbers follow llama.cpp's. Both share their build scaffolding and publish `cp312-abi3` wheels.
 
-After `1.0.0a0`, inferna became the lean binding and cyllama stays the batteries-included one. inferna had copied cyllama's Python layers, and each cyllama fix there had to be ported by hand. inferna now drops those layers and moves generation, sampling, chat templating and embedding into C++. A generation loop in C++ holds no shared state in Python objects, which keeps it correct under free-threading.
+After `1.0.0a0`, inferna became the lean and modular binding and cyllama stays the batteries-included one. Previously, inferna had copied cyllama's Python layers, and each cyllama fix there had to be ported by hand. inferna now drops those layers and moves generation, sampling, chat templating and embedding into C++. A generation loop in C++ holds no shared state in Python objects, which keeps it correct under free-threading.
 
 | | inferna | cyllama |
 |---|---|---|
 | **Binding layer** | nanobind | Cython |
 | **High-level layer** | C++ (`inferna.core`) with a thin Python API | Python |
+| **Modules** | one extension, one ggml; import rules checked by a test | one extension per upstream |
 | **Agents, RAG, servers, integrations** | removed; use cyllama | included |
-| **Release lineage** | `0.1.0` corresponds to cyllama `0.2.14` | -- |
 | **macOS Intel** | not supported | `cyllama`, `cyllama-vulkan` |
-| **Windows GPU variants** | GitHub release only | `cyllama-cuda12`, `cyllama-vulkan` |
 
-Inferna publishes fewer wheels than cyllama, and a release may not include every variant. Check [PyPI](https://pypi.org/project/inferna/#files) for the files in a given release.
+A release may not include every variant. Check [PyPI](https://pypi.org/project/inferna/#files) for the files in a given release.
+
+## Modular design
+
+The 1.0 redesign made modularity a goal: use one engine without carrying the others.
+
+- **Independent bindings.** `inferna.llama`, `inferna.whisper` and `inferna.sd` each bind one upstream. None imports another.
+
+- **One-way layering.** The high-level layer (`inferna.api`, `inferna.batching`, `inferna.embedder`) imports the bindings. Bindings and shared helpers never import it. `tests/test_import_direction.py` checks both rules from the AST, including imports inside functions.
+
+- **Build-time selection.** `WITH_WHISPER=0` or `WITH_STABLEDIFFUSION=0` leaves a module out of the build. Importing it then raises `ImportError` naming the flag. A build without whisper also lacks `core.Transcriber`.
+
+- **Load what you use.** `import inferna` imports the llama packages only, not `inferna.whisper` or `inferna.sd`.
+
+- **One ggml.** Earlier releases built one extension per upstream. All three now link one copy of ggml in `inferna._native`, so they share one backend registry.
+
+Code outside these modules (agents, RAG, servers, framework adapters) moved to cyllama.
 
 ## Features
 
@@ -37,7 +52,7 @@ Inferna publishes fewer wheels than cyllama, and a release may not include every
 
 - Native core -- `inferna.core` runs generation, sampling, chat templating, embedding and transcription in C++ without the GIL
 
-- Free-threading -- `cp313t` and `cp314t` wheels; one model shared by sessions on several threads
+- Free-threading -- `cp314t` and `cp315t` wheels; one model shared by sessions on several threads
 
 - Zero-copy arrays -- logits, embeddings and images return `memoryview`s that numpy and torch read without a copy
 
@@ -96,9 +111,9 @@ print(build_config.backend())                 # full per-backend config dict
 
 ### Python version and wheels
 
-For the standard (GIL) interpreter, inferna publishes only **abi3** wheels, built against the CPython stable ABI. Each wheel is tagged `cp312-abi3-<platform>` and imports on Python 3.12, 3.13, 3.14, and later. One wheel per platform replaces one per Python version.
+For the standard (GIL) interpreter, inferna publishes only **abi3** wheels, built against the CPython stable ABI. Each wheel is tagged `cp312-abi3-<platform>` and imports on Python 3.12, 3.13, 3.14, 3.15, and later. One wheel per platform replaces one per Python version.
 
-Free-threaded interpreters cannot load abi3 wheels. Release builds also produce `cp313t` and `cp314t` wheels for the CPU/Metal build and for CUDA on Linux. GitHub runners have no GPU, so a GPU backend gets free-threaded wheels only after `tests/ft` passes five times on its hardware. CUDA passed on an RTX 4060. Vulkan, SYCL and ROCm wheels are GIL-only until they pass.
+Free-threaded interpreters cannot load abi3 wheels. Release builds also produce `cp314t` and `cp315t` wheels for the CPU/Metal build, and `cp314t` wheels for CUDA on Linux. GitHub runners have no GPU, so a GPU backend gets free-threaded wheels only after `tests/ft` passes five times on its hardware. CUDA passed on an RTX 4060 under 3.14t; its `cp315t` wheel waits for the same run under 3.15t. Vulkan, SYCL and ROCm wheels are GIL-only until they pass.
 
 Python 3.10 and 3.11 are not supported. cyllama moved to the same format in `0.3.0`; its `0.2.18` release is the last with per-version wheels for 3.10-3.14.
 
@@ -473,7 +488,7 @@ The GitHub release for each tag also carries:
 
 - CUDA 12.4 and Vulkan wheels for Windows x86_64, dynamically linked. They are not on PyPI.
 
-- Free-threaded `cp313t` and `cp314t` wheels for CPU (Linux, Windows), Metal (macOS arm64), and CUDA 12.4 (Linux).
+- Free-threaded `cp314t` and `cp315t` wheels for CPU (Linux, Windows) and Metal (macOS arm64), and `cp314t` wheels for CUDA 12.4 (Linux).
 
 macOS Intel is not supported. Planned platforms are tracked in [TODO.md](TODO.md).
 

@@ -22,7 +22,7 @@ By wrapping optimized C++ code with nanobind (a low-overhead binding generator t
 
 - Generation, embedding and transcription loops in C++ without the GIL (`inferna.core`)
 
-- Free-threaded CPython 3.13t and 3.14t support
+- Free-threaded CPython 3.14t and 3.15t support
 
 - KV prefix caching, batch processing and speculative decoding
 

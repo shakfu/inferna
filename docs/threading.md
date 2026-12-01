@@ -208,7 +208,7 @@ Trade-offs against Pattern 1:
 
 ## Free-threaded Python
 
-inferna ships `cp313t` and `cp314t` wheels for CPU and CUDA. The extension declares `Py_MOD_GIL_NOT_USED`, so importing inferna keeps the GIL disabled.
+inferna ships `cp314t` and `cp315t` wheels for CPU, and `cp314t` wheels for CUDA. The extension declares `Py_MOD_GIL_NOT_USED`, so importing inferna keeps the GIL disabled.
 
 - The one-context-per-thread rule is unchanged.
 - Python code in different threads also runs in parallel. Pattern 1 then scales without GIL contention between token callbacks.

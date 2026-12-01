@@ -12,7 +12,7 @@ on:
         type: string
         required: true
       cibw_version:
-        description: 'cibuildwheel pin (e.g. 3.4.0 or 3.4.1)'
+        description: 'cibuildwheel pin (e.g. 4.3.5)'
         type: string
         required: true
       cibw_build:
