@@ -457,7 +457,7 @@ async def parallel_generation():
 - `LlamaContext`, `LlamaSampler`, `LlamaBatch`, `LlamaBatchExt` and the `Mtmd*` objects
 - a callback, such as a custom sampler's `apply()`, that calls back into its own object
 
-**Solution:** Use one context or `Session` per thread. Share the `Model` (or `LlamaModel`) across threads. See [Threading](threading.md) and [docs/dev/runtime-guard.md](dev/runtime-guard.md).
+**Solution:** Use one context or `Session` per thread. Share the `Model` (or `LlamaModel`) across threads. See [Threading](threading.md).
 
 ## Server Issues
 

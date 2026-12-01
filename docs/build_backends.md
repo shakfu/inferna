@@ -438,7 +438,7 @@ WITH_WHISPER=0 WITH_STABLEDIFFUSION=0 uv build --wheel
 make wheel-abi3
 ```
 
-Free-threaded GPU wheels exist for CUDA only. Other backends need `tests/ft` to pass on their hardware first. See [docs/dev/ft-gpu.md](dev/ft-gpu.md).
+Free-threaded GPU wheels exist for CUDA only. Other backends need `tests/ft` to pass on their hardware first.
 
 ## References
 

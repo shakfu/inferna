@@ -18,7 +18,7 @@ Agents, RAG, framework integrations, and the Python and embedded servers are in 
 
 Inferna started as a nanobind rewrite of [cyllama](https://github.com/shakfu/cyllama), a [Cython](https://cython.org/) wrapper of the same `.cpp` stack. Both projects are maintained. They pin the same upstream revisions and share their build scaffolding. Both publish `cp312-abi3` wheels.
 
-After `1.0.0a0`, inferna became the lean binding and cyllama stays the batteries-included one. Rationale: [docs/dev/inferna-restructured.md](docs/dev/inferna-restructured.md).
+After `1.0.0a0`, inferna became the lean binding and cyllama stays the batteries-included one. inferna had copied cyllama's Python layers, and each cyllama fix there had to be ported by hand. inferna now drops those layers and moves generation, sampling, chat templating and embedding into C++. A generation loop in C++ holds no shared state in Python objects, which keeps it correct under free-threading.
 
 | | inferna | cyllama |
 |---|---|---|
@@ -98,7 +98,7 @@ print(build_config.backend())                 # full per-backend config dict
 
 For the standard (GIL) interpreter, inferna publishes only **abi3** wheels, built against the CPython stable ABI. Each wheel is tagged `cp312-abi3-<platform>` and imports on Python 3.12, 3.13, 3.14, and later. One wheel per platform replaces one per Python version.
 
-Free-threaded interpreters cannot load abi3 wheels. Release builds also produce `cp313t` and `cp314t` wheels for the CPU/Metal build and for CUDA on Linux. Other GPU backends get free-threaded wheels after `tests/ft` passes on their hardware ([docs/dev/ft-gpu.md](docs/dev/ft-gpu.md)).
+Free-threaded interpreters cannot load abi3 wheels. Release builds also produce `cp313t` and `cp314t` wheels for the CPU/Metal build and for CUDA on Linux. GitHub runners have no GPU, so a GPU backend gets free-threaded wheels only after `tests/ft` passes five times on its hardware. CUDA passed on an RTX 4060. Vulkan, SYCL and ROCm wheels are GIL-only until they pass.
 
 Python 3.10 and 3.11 are not supported. cyllama moved to the same format in `0.3.0`; its `0.2.18` release is the last with per-version wheels for 3.10-3.14.
 

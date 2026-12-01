@@ -61,7 +61,7 @@ Inferna is structured as a layered stack. At the bottom, three C/C++ inference e
 
 ### Key Design Decisions
 
-- **nanobind over Cython/ctypes/pybind11**: nanobind reads the upstream C/C++ headers directly (no parallel `.pxd` declarations to keep in sync with llama.cpp/whisper.cpp/sd.cpp bumps), and binds C++ types directly (`std::vector`, `std::optional`, lambdas, RAII). Each upstream is bound in `src/inferna/_native/<name>/`, plus companion TUs for multimodal, TTS and enum constants. All three link into one extension, `inferna._native`, with one ggml. See [docs/dev/nanobind.md](dev/nanobind.md) for the migration post-mortem.
+- **nanobind over Cython/ctypes/pybind11**: nanobind reads the upstream C/C++ headers directly (no parallel `.pxd` declarations to keep in sync with llama.cpp/whisper.cpp/sd.cpp bumps), and binds C++ types directly (`std::vector`, `std::optional`, lambdas, RAII). Each upstream is bound in `src/inferna/_native/<name>/`, plus companion TUs for multimodal, TTS and enum constants. All three link into one extension, `inferna._native`, with one ggml.
 
 - **Zero Python dependencies**: The core library has no runtime dependencies beyond Python itself.
 

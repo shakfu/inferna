@@ -12,8 +12,6 @@ This page covers:
 - Async use (`AsyncLLM`, `core.AsyncSession`, `asyncio.to_thread`)
 - Free-threaded Python
 
-The design rationale is in [`docs/dev/runtime-guard.md`](dev/runtime-guard.md).
-
 ## What is safe to share
 
 | Type | Share across threads? | Notes |
@@ -214,11 +212,11 @@ inferna ships `cp313t` and `cp314t` wheels for CPU and CUDA. The extension decla
 
 - The one-context-per-thread rule is unchanged.
 - Python code in different threads also runs in parallel. Pattern 1 then scales without GIL contention between token callbacks.
-- Other GPU backends ship GIL-only wheels. A backend gets free-threaded wheels after `tests/ft` passes on its hardware. The record is in [`docs/dev/ft-gpu.md`](dev/ft-gpu.md).
+- Other GPU backends ship GIL-only wheels. A backend gets free-threaded wheels after `tests/ft` passes on its hardware.
 
 ## Backend caveats
 
-Thread safety across *separate* contexts varies by backend, per the llama.cpp maintainers. Citations are in [`docs/dev/runtime-guard.md`](dev/runtime-guard.md).
+Thread safety across *separate* contexts varies by backend, per the llama.cpp maintainers. Maintainers support one context per thread, not one context shared across threads ([llama.cpp#499](https://github.com/ggml-org/llama.cpp/issues/499), [#3960](https://github.com/ggml-org/llama.cpp/issues/3960)). The CUDA fix for separate contexts says it "should" be thread-safe ([#6170](https://github.com/ggml-org/llama.cpp/pull/6170)).
 
 - **CPU, Metal, CUDA**: safe across separate contexts.
 - **Vulkan, SYCL, HIP, OpenCL**: "probably not" safe, even across separate contexts. Use process-level isolation (Pattern 4) for parallel inference. The runtime guard catches a shared context. It does not catch separate contexts on a backend that cannot run them in parallel.

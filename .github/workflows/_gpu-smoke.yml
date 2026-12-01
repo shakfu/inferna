@@ -171,7 +171,7 @@ jobs:
           # `pip show` resolves whichever inferna* distribution the wheel
           # advertises (inferna, inferna-cuda12, inferna-sycl, ...).
           pip list | grep -i '^inferna' || { echo "::error::no inferna* dist installed"; exit 1; }
-          DIST=$(pip list --format=freeze | awk -F'==' '/^inferna/{print $1; exit}')
+          DIST=$(pip list --format=freeze | awk -F'==' '/^inferna/ && !d {d=$1} END {print d}')
           echo "Distribution: $DIST"
           pip show "$DIST"
 
