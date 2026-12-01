@@ -282,11 +282,13 @@ jobs:
       - name: Install ROCm 7.2.4 runtime
         if: steps.check.outputs.skip != 'true' && matrix.backend == 'rocm'
         shell: bash
+        # A stalled Ubuntu mirror once hung apt-get update for 3 hours.
+        timeout-minutes: 30
         run: |
           curl -fsSL https://repo.radeon.com/rocm/rocm.gpg.key | gpg --dearmor | sudo tee /etc/apt/keyrings/rocm.gpg > /dev/null
           echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/rocm.gpg] https://repo.radeon.com/rocm/apt/7.2.4 noble main" \
             | sudo tee /etc/apt/sources.list.d/rocm.list
-          sudo apt-get update
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
           sudo apt-get install -y --no-install-recommends libnuma1 libelf1 libdrm-amdgpu1 libzstd1 zlib1g
           # A full install is mostly GPU kernel data in hipblaslt, rocblas and
           # rocsolver. Extract only the shared libraries.
