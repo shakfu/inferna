@@ -129,7 +129,9 @@ stable-diffusion.cpp always compiles against llama.cpp's ggml (`build/llama.cpp/
 This needs stable-diffusion.cpp `master-883` or later. Features that need SD's ggml fork are unavailable:
 
 - INT8 ConvRot model files are rejected.
+
 - Native FP8 safetensors load as F16.
+
 - SageAttention is unavailable.
 
 ## Backend Requirements

@@ -7,9 +7,13 @@
 This page covers:
 
 - What is safe to share between threads
+
 - Patterns that work, with examples
+
 - Patterns that raise, and how to fix them
+
 - Async use (`AsyncLLM`, `core.AsyncSession`, `asyncio.to_thread`)
+
 - Free-threaded Python
 
 ## What is safe to share
@@ -30,9 +34,13 @@ This page covers:
 The low-level llama bindings also raise `RuntimeError` on concurrent use:
 
 - `LlamaContext`
+
 - `LlamaSampler`
+
 - `LlamaBatch`, `LlamaBatchExt`
+
 - the `Mtmd*` objects
+
 - sd's `Upscaler`
 
 The guard also covers re-entry from a callback, such as a custom sampler's `apply()` calling back into the same object.
@@ -156,8 +164,11 @@ async def shutdown():
 ```
 
 - One `LLM` serves all request coroutines.
+
 - Throughput equals one `LLM`. For parallel requests, use several `AsyncLLM` instances.
+
 - Generation runs in the default executor, so the event loop stays responsive.
+
 - Cancelling the awaiting task cancels generation.
 
 `core.AsyncSession` wraps a `core.Session` the same way, without the lock. A second concurrent call raises "in use". Use one `AsyncSession` per concurrent request, all on one `core.Model`.
@@ -203,7 +214,9 @@ if __name__ == "__main__":
 Trade-offs against Pattern 1:
 
 - Each process holds its own weights. `mmap` shares the file pages on CPU.
+
 - Startup is slower.
+
 - A crash in one process does not take down the others.
 
 ## Free-threaded Python
@@ -211,7 +224,9 @@ Trade-offs against Pattern 1:
 inferna ships `cp314t` and `cp315t` wheels for CPU, and `cp314t` wheels for CUDA. The extension declares `Py_MOD_GIL_NOT_USED`, so importing inferna keeps the GIL disabled.
 
 - The one-context-per-thread rule is unchanged.
+
 - Python code in different threads also runs in parallel. Pattern 1 then scales without GIL contention between token callbacks.
+
 - Other GPU backends ship GIL-only wheels. A backend gets free-threaded wheels after `tests/ft` passes on its hardware.
 
 ## Backend caveats
@@ -219,4 +234,5 @@ inferna ships `cp314t` and `cp315t` wheels for CPU, and `cp314t` wheels for CUDA
 Thread safety across *separate* contexts varies by backend, per the llama.cpp maintainers. Maintainers support one context per thread, not one context shared across threads ([llama.cpp#499](https://github.com/ggml-org/llama.cpp/issues/499), [#3960](https://github.com/ggml-org/llama.cpp/issues/3960)). The CUDA fix for separate contexts says it "should" be thread-safe ([#6170](https://github.com/ggml-org/llama.cpp/pull/6170)).
 
 - **CPU, Metal, CUDA**: safe across separate contexts.
+
 - **Vulkan, SYCL, HIP, OpenCL**: "probably not" safe, even across separate contexts. Use process-level isolation (Pattern 4) for parallel inference. The runtime guard catches a shared context. It does not catch separate contexts on a backend that cannot run them in parallel.

@@ -57,7 +57,9 @@ GGML_CUDA=1 make build
 The suffix selects the code CMake emits for each architecture:
 
 - `86-real`: SASS (native GPU code) only.
+
 - `80-virtual`: PTX only. The driver JIT-compiles it on first use, for that architecture or newer.
+
 - `75` (no suffix): both SASS and PTX.
 
 Common compute capabilities:
@@ -254,7 +256,9 @@ CMake rejects `SD_USE_VENDORED_GGML`. See [Stable Diffusion ggml selection](buil
 ## Upstream Pins and Hardening
 
 - `scripts/versions.toml` pins each upstream tag and the commit it must resolve to.
+
 - `manage.py` fails when a tag resolves to another commit. `python3 scripts/manage.py check_vendor` runs the same check.
+
 - Linux extensions build with `-fstack-protector-strong`, `_FORTIFY_SOURCE=2` and full RELRO.
 
 ## See Also

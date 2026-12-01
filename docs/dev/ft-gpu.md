@@ -2,11 +2,7 @@
 
 Plan: [inferna-restructured.md](inferna-restructured.md), sections 5.4, 7.3 and 7.4, phase 8.
 
-A backend gets a free-threaded (`cp313t`, `cp314t`) wheel in
-`.github/workflows/build-gpu-wheels-ft.yml` only after `tests/ft` passes on
-that backend's hardware. Stock GitHub runners have no GPU, so CI cannot run
-this gate. Each row below is the record. Backends without a row ship GIL-only
-(`build-gpu-wheels-abi3.yml`).
+A backend gets a free-threaded (`cp313t`, `cp314t`) wheel in `.github/workflows/build-gpu-wheels-ft.yml` only after `tests/ft` passes on that backend's hardware. Stock GitHub runners have no GPU, so CI cannot run this gate. Each row below is the record. Backends without a row ship GIL-only (`build-gpu-wheels-abi3.yml`).
 
 ## Running the gate
 
@@ -20,9 +16,7 @@ for i in 1 2 3 4 5; do
 done
 ```
 
-Replace `GGML_CUDA`/`--cuda` with the backend's flag. Check the load log
-shows the model on the device (`assigned to device CUDA0`). Five clean runs
-pass the gate; one failure fails it.
+Replace `GGML_CUDA`/`--cuda` with the backend's flag. Check the load log shows the model on the device (`assigned to device CUDA0`). Five clean runs pass the gate; one failure fails it.
 
 ## Record
 
@@ -33,7 +27,7 @@ pass the gate; one failure fails it.
 ## Not covered
 
 - `tests/ft` runs whisper on the CPU (`use_gpu=False`) and does not run sd.
-- 7.4's ThreadSanitizer job is not in CI: it needs a TSan build of
-  free-threaded CPython, which neither the runners nor the gate machine have.
-- The CUDA wheel builds on cibuildwheel's `manylinux2014` image; that image
-  providing `cp313t`/`cp314t` interpreters is unverified until the first run.
+
+- 7.4's ThreadSanitizer job is not in CI: it needs a TSan build of free-threaded CPython, which neither the runners nor the gate machine have.
+
+- The CUDA wheel builds on cibuildwheel's `manylinux2014` image; that image providing `cp313t`/`cp314t` interpreters is unverified until the first run.

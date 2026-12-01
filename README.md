@@ -16,7 +16,7 @@ Agents, RAG, framework integrations, and the Python and embedded servers are in 
 
 ## Relation to cyllama
 
-Inferna started as a nanobind rewrite of [cyllama](https://github.com/shakfu/cyllama), a [Cython](https://cython.org/) wrapper of the same `.cpp` stack. Both projects are maintained. Both track llama.cpp: they pin the same llama.cpp, whisper.cpp and stable-diffusion.cpp revisions, and their version numbers follow llama.cpp's. Both share their build scaffolding and publish `cp312-abi3` wheels.
+Inferna started as a nanobind rewrite of sibling project [cyllama](https://github.com/shakfu/cyllama), a [Cython](https://cython.org/) wrapper of the same `.cpp` stack. Both projects are maintained. Both track llama.cpp: they pin the same llama.cpp, whisper.cpp and stable-diffusion.cpp revisions, and their version numbers follow llama.cpp's. Both share their build scaffolding and publish `cp312-abi3` wheels.
 
 After `1.0.0a0`, inferna became the lean and modular binding and cyllama stays the batteries-included one. Previously, inferna had copied cyllama's Python layers, and each cyllama fix there had to be ported by hand. inferna now drops those layers and moves generation, sampling, chat templating and embedding into C++. A generation loop in C++ holds no shared state in Python objects, which keeps it correct under free-threading.
 
@@ -24,7 +24,7 @@ After `1.0.0a0`, inferna became the lean and modular binding and cyllama stays t
 |---|---|---|
 | **Binding layer** | nanobind | Cython |
 | **High-level layer** | C++ (`inferna.core`) with a thin Python API | Python |
-| **Modules** | one extension, one ggml; import rules checked by a test | one extension per upstream |
+| **Modules** | one extension, one ggml; import rules checked by a test | one extension per wrapped library |
 | **Agents, RAG, servers, integrations** | removed; use cyllama | included |
 | **macOS Intel** | not supported | `cyllama`, `cyllama-vulkan` |
 
@@ -34,7 +34,7 @@ A release may not include every variant. Check [PyPI](https://pypi.org/project/i
 
 The 1.0 redesign made modularity a goal: use one engine without carrying the others.
 
-- **Independent bindings.** `inferna.llama`, `inferna.whisper` and `inferna.sd` each bind one upstream. None imports another.
+- **Independent bindings.** `inferna.llama` wraps llama.cpp, `inferna.whisper` wraps whisper.cpp, and `inferna.sd` wraps stable-diffusion.cpp. None imports another.
 
 - **One-way layering.** The high-level layer (`inferna.api`, `inferna.batching`, `inferna.embedder`) imports the bindings. Bindings and shared helpers never import it. `tests/test_import_direction.py` checks both rules from the AST, including imports inside functions.
 
@@ -42,9 +42,9 @@ The 1.0 redesign made modularity a goal: use one engine without carrying the oth
 
 - **Load what you use.** `import inferna` imports the llama packages only, not `inferna.whisper` or `inferna.sd`.
 
-- **One ggml.** Earlier releases built one extension per upstream. All three now link one copy of ggml in `inferna._native`, so they share one backend registry.
+- **One ggml.** Earlier releases built one extension per wrapped library. All three now link one copy of ggml in `inferna._native`, so they share one backend registry.
 
-Code outside these modules (agents, RAG, servers, framework adapters) moved to cyllama.
+The agent, RAG, server and framework-adapter code was removed. cyllama has its own versions.
 
 ## Features
 

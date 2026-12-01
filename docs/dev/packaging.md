@@ -100,4 +100,3 @@ Not directly supported under the current pattern: CMake does not install any dyl
 - `CMakeLists.txt` — extension rpath setup (`add_cython_extension` function and per-extension overrides for `embedded`, `whisper_cpp`, `stable_diffusion`).
 
 - `scripts/manage.py` — `LlamaCppBuilder.install_shared_libs` copies upstream dylibs into `thirdparty/llama.cpp/dynamic/` with symlinks preserved.
-

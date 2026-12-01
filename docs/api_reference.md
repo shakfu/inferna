@@ -1204,11 +1204,7 @@ adapter = model.lora_adapter_init("adapter.gguf")
 del model                                    # Freed when the last reference goes
 ```
 
-`LlamaModel.from_fileobj(fileobj, offset=None, params=None)` loads from an open
-binary file or an int fd. The GGUF may be embedded in a larger file at `offset`
-(default: the current position). With mmap, the GGUF data section must sit at a
-32-byte aligned file offset; use `LLAMA_LOAD_MODE_NONE` otherwise. The caller's
-file position is unchanged.
+`LlamaModel.from_fileobj(fileobj, offset=None, params=None)` loads from an open binary file or an int fd. The GGUF may be embedded in a larger file at `offset` (default: the current position). With mmap, the GGUF data section must sit at a 32-byte aligned file offset; use `LLAMA_LOAD_MODE_NONE` otherwise. The caller's file position is unchanged.
 
 ```python
 with open("bundle.bin", "rb") as f:
@@ -1274,9 +1270,7 @@ ctx.close()                                # Idempotent
 ctx.print_perf_data()
 ```
 
-**State save/restore.** Whole-context state covers logits, embeddings and the KV
-cache; per-sequence state covers one sequence's KV cache. Each loader raises on
-failure. Token lists default to `n_ctx` capacity on load.
+**State save/restore.** Whole-context state covers logits, embeddings and the KV cache; per-sequence state covers one sequence's KV cache. Each loader raises on failure. Token lists default to `n_ctx` capacity on load.
 
 ```python
 state = ctx.get_state_data()               # bytes
@@ -1295,8 +1289,7 @@ tokens = ctx.load_state_seq_file("seq.bin", dest_seq_id=1)
 
 `decode` and `encode` raise `ValueError` for a batch over `n_batch`, or over `n_ubatch` when attention is non-causal or the call is an encode. llama.cpp aborts on both.
 
-`get_embeddings_seq(seq_id)` returns a pooled embedding (`n_embd_out` floats), the
-`n_cls_out` scores with `LLAMA_POOLING_TYPE_RANK`, or `None` without pooling.
+`get_embeddings_seq(seq_id)` returns a pooled embedding (`n_embd_out` floats), the `n_cls_out` scores with `LLAMA_POOLING_TYPE_RANK`, or `None` without pooling.
 
 Other context methods:
 
@@ -1308,9 +1301,7 @@ Other context methods:
 
 Every `memory_seq_*` method raises `IndexError` for a `seq_id` outside `[0, n_seq_max)`.
 
-**Backend sampling [EXPERIMENTAL upstream].** A chain attached to a context runs
-inside the decode graph. `sample()` then returns the backend token, or finishes
-on the CPU from the first link that cannot be offloaded.
+**Backend sampling [EXPERIMENTAL upstream].** A chain attached to a context runs inside the decode graph. `sample()` then returns the backend token, or finishes on the CPU from the first link that cannot be offloaded.
 
 ```python
 chain = LlamaSampler()
@@ -1327,14 +1318,9 @@ ctx.sampled_probs_ith(-1)        # aligned with sampled_candidates_ith(-1), or N
 ctx.set_sampler(0, None)         # detach
 ```
 
-Attaching binds the chain to that context for life: llama.cpp never resets the
-chain's backend state. A bound chain cannot be attached again, sampled with
-another context, or modified. Each case raises instead of aborting or sampling
-wrong. `chain.clone()` returns an unbound copy.
+Attaching binds the chain to that context for life: llama.cpp never resets the chain's backend state. A bound chain cannot be attached again, sampled with another context, or modified. Each case raises instead of aborting or sampling wrong. `chain.clone()` returns an unbound copy.
 
-**Training.** llama.cpp supports finetuning F32 models only; a quantized model
-overflows the backward graph and aborts, so `opt_init` rejects it. The KV cache
-must be F32 as well.
+**Training.** llama.cpp supports finetuning F32 models only; a quantized model overflows the backward graph and aborts, so `opt_init` rejects it. The KV cache must be F32 as well.
 
 ```python
 ctx_params.type_k = ctx_params.type_v = GGML_TYPE_F32
@@ -1346,8 +1332,7 @@ for epoch in range(2):
 model.save_to_file("finetuned.gguf")
 ```
 
-`opt_epoch` trains on windows of `n_ctx` tokens taken every `stride` tokens
-(default `n_ctx / 2`). `opt_init` sets the model's `n_ctx_train` to the context size.
+`opt_epoch` trains on windows of `n_ctx` tokens taken every `stride` tokens (default `n_ctx / 2`). `opt_init` sets the model's `n_ctx_train` to the context size.
 
 ---
 
@@ -1382,9 +1367,7 @@ fresh = sampler.clone()            # copy with state; never bound to a context
 fresh.copy_state_from(sampler)     # copy RNG / history between same-shaped chains
 ```
 
-A Python object can act as a chain link. `apply` receives stdlib arrays of the
-candidate ids, logits and probabilities. Edits to `logits` and `probs` are
-copied back. Returning an index selects that candidate.
+A Python object can act as a chain link. `apply` receives stdlib arrays of the candidate ids, logits and probabilities. Edits to `logits` and `probs` are copied back. Returning an index selects that candidate.
 
 ```python
 class BanToken:
@@ -1399,11 +1382,9 @@ class BanToken:
 sampler.add_custom(BanToken(13))
 ```
 
-`add_grammar_lazy_patterns(vocab, grammar, root, trigger_patterns=[], trigger_tokens=[])`
-adds a grammar that applies from the first trigger match.
+`add_grammar_lazy_patterns(vocab, grammar, root, trigger_patterns=[], trigger_tokens=[])` adds a grammar that applies from the first trigger match.
 
-`add_suppress_tokens(vocab)` biases the model's `tokenizer.ggml.suppress_tokens` to `-inf`, as upstream
-`common_sampler` does; it adds no link when the model declares none. Every high-level sampler chain calls it.
+`add_suppress_tokens(vocab)` biases the model's `tokenizer.ggml.suppress_tokens` to `-inf`, as upstream `common_sampler` does; it adds no link when the model declares none. Every high-level sampler chain calls it.
 
 ---
 
@@ -1693,8 +1674,7 @@ spec.print_stats()
 | `accept(n_accepted)` | Record the number of verified draft tokens |
 | `print_stats()` | Print speculative decoding statistics |
 
-`tests/examples/speculative_example.py` shows the full draft/verify loop, with
-`--bench` to compare against plain greedy decoding.
+`tests/examples/speculative_example.py` shows the full draft/verify loop, with `--bench` to compare against plain greedy decoding.
 
 ---
 
@@ -1746,11 +1726,17 @@ result["answers"]["angry"]["noul"]     # 0.79
 ```
 
 - Supported types: `laya` (including Julia-1), `lev`, `kev`, `pplx-decider`, `vllm-d3`, `lfm2-d1` and `lfm2-d1-omni`. `get_decision_type(model)` reads the `<arch>.decision.type` metadata and returns `None` for other models.
+
 - `<arch>.decision.score_bias.<n_levels>.<level>` metadata adds an offset to that level's score before the softmax, for score questions with `n_levels` levels.
+
 - Not supported yet: `openjev` and `nimble`, which raise `NotImplementedError`. `clef` and `vllm-decision2` need a batch API that is not in `llama.h`; use `LlamaServer` (an upstream `llama-server` process) for them.
+
 - Text only. A request with images or audio (`files`, `images`, or `image_url`/`input_audio` parts in chat-message state) raises `NotImplementedError`.
+
 - `make llama-server` builds upstream `llama-server` from the same llama.cpp tree, then checks that `DecisionModel` answers match it for every decision model present in `models/`, and for synthetic `pplx-decider`, `vllm-d3` and `lfm2-d1` models. `make download-test-models` fetches Laya, lev and Kev-4B.
+
 - The whole prompt of a question is evaluated in one batch, so it must fit in `n_ctx`. An invalid request raises `ValueError`.
+
 - `cache_prompt=True` (default) follows `llama-server`: a causal model keeps the KV cache of the prefix shared with the previous prompt, across requests too. Answers then depend on earlier questions by float rounding. `cache_prompt=False` evaluates every prompt from the start, so the same request always gets the same answer.
 
 ---

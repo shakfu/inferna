@@ -305,10 +305,15 @@ Each class skips cleanly when its model is missing, so the suite stays runnable 
 The Python-level locks above guard `LLM`, `Embedder`, `WhisperContext` and `SDContext`. The low-level llama bindings carry their own guard in C++, so a race on them raises instead of crashing on a free-threaded build too.
 
 - **Per-object flag.** `LlamaContext`, `LlamaSampler`, `LlamaBatch`, `LlamaBatchExt`, the `Mtmd*` wrappers and sd's `Upscaler` hold an `inferna::Busy` (`src/inferna/_native/common/busy_lock.hpp`). Each native method takes it for the call with `inferna::Use` or `inferna::BusyScope`. A second caller gets `RuntimeError: ... is in use by another call`. That includes a Python callback re-entering the same object, such as a custom sampler's `apply()`.
+
 - **Why not `nb::lock_self()`.** A free-threaded critical section is suspended while the thread state is detached ([CPython docs](https://docs.python.org/3/c-api/init.html#c.Py_BEGIN_CRITICAL_SECTION)). It therefore does not protect a call that runs under `gil_scoped_release`, which is every long call.
+
 - **Objects that share native state share a flag.** A `chain_get()` view uses its root chain's flag. An mtmd child (`MtmdBatch`, `MtmdVideo`, `MtmdAudioGenerator`) holds its own flag and its `MtmdContext`'s flag, and the audio generator also holds its `LlamaContext`'s. `decode`/`encode`/`process` hold the batch's flag as well as the context's.
+
 - **Not guarded.** `cancel` stays settable during a call, which is its purpose. `LlamaModel` and `LlamaVocab` have no flag: after load they are read-only, and llama.h marks tokenization thread-safe. LoRA adapter loading, which mutates the model, takes the model's `nb::ft_mutex`.
+
 - **Global state.** The llama and sd log, progress and preview callbacks live in `inferna::CallbackSlot`, which locks reads and swaps. ggml backend loading, `llama_backend_init`/`_free` and `llama_numa_init` take `inferna::registry_mutex()`. Both use `nb::ft_mutex`: a no-op on a GIL build, and on a free-threaded build it detaches while waiting, so it cannot deadlock against a thread that needs the interpreter.
+
 - **Tests.** `tests/test_concurrency.py` runs on both builds. `tests/ft/` checks that the GIL stays disabled after import, that parallel contexts on one model match serial output, and that threads sharing one context never crash. `make test-ft` runs the full suite on 3.14t.
 
 When you add a native method to a guarded wrapper, start its body with `inferna::Use use(s);`, or `BusyScope` if it must work on a closed object, as `close()` does.

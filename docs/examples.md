@@ -338,13 +338,21 @@ if __name__ == "__main__":
 Runnable scripts in [`tests/examples/`](https://github.com/shakfu/inferna/tree/main/tests/examples):
 
 - `json_schema_example.py`: JSON-schema-constrained output
+
 - `speculative_example.py`: speculative decoding
+
 - `multimodal_example.py`: image input with mtmd
+
 - `ngram_cache_example.py`: n-gram cache
+
 - `gguf_example.py`: GGUF metadata
+
 - `download_example.py`: model download
+
 - `progress_callback_example.py`: model-load progress callback
+
 - `sd_example.py`, `sd_advanced_example.py`: Stable Diffusion
+
 - `server_example.py`, `server_simple.py`: `LlamaServer` launcher for upstream `llama-server`
 
 ## Running the Examples

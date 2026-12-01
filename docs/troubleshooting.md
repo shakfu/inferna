@@ -59,6 +59,7 @@ ls thirdparty/llama.cpp/include/
 **Cause:** inferna `1.0.0a0` removed these modules. It also removed:
 
 - `inferna.llama.server.python` and `inferna.llama.server.embedded`
+
 - the `inferna agent`, `inferna rag` and `inferna server` commands
 
 **Solution:** Install [cyllama](https://github.com/shakfu/cyllama). It keeps each module under the same name (`cyllama.agents`, `cyllama.rag`, ...). To serve over HTTP, run upstream `llama-server` directly or through `LlamaServer` ([Server Usage](server_usage_examples.md)).
@@ -68,7 +69,9 @@ ls thirdparty/llama.cpp/include/
 **Cause:** Free-threaded interpreters (3.14t, 3.15t) cannot load `cp312-abi3` wheels. The GitHub release carries free-threaded wheels for:
 
 - CPU (Linux, Windows): `cp314t`, `cp315t`
+
 - Metal (macOS arm64): `cp314t`, `cp315t`
+
 - CUDA 12.4 (Linux): `cp314t` only
 
 **Solution:** Install one of those wheels from the [GitHub release](https://github.com/shakfu/inferna/releases). For other GPU backends, use a GIL interpreter (3.12+). Check the interpreter:
@@ -454,7 +457,9 @@ async def parallel_generation():
 **Cause:** inferna raises `RuntimeError` when a second thread calls an object during a native call. This applies to:
 
 - `core.Session`, `AsyncSession`, `core.Embedder` and `core.Transcriber` ("is in use by another call")
+
 - `LlamaContext`, `LlamaSampler`, `LlamaBatch`, `LlamaBatchExt` and the `Mtmd*` objects
+
 - a callback, such as a custom sampler's `apply()`, that calls back into its own object
 
 **Solution:** Use one context or `Session` per thread. Share the `Model` (or `LlamaModel`) across threads. See [Threading](threading.md).
@@ -468,7 +473,9 @@ async def parallel_generation():
 **Solution:** Do one of:
 
 - Build it from the source tree with `make llama-server`.
+
 - Put an upstream `llama-server` on `PATH`.
+
 - Pass `LlamaServer(config, server_binary="/path/to/llama-server")`.
 
 ## Whisper Issues

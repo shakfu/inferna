@@ -16,6 +16,7 @@ Every long-running native call in inferna can be stopped from another thread. A 
 A `core.Session` holds one `std::atomic<bool>` cancel flag. `Session.cancel()` sets it. The flag is read in two places:
 
 - **Between tokens.** The C++ generation loop checks it once per token.
+
 - **Mid-decode.** An abort callback installed on the `llama_context` reads it during `llama_decode`. ggml then stops scheduling the graph and `llama_decode` returns early. This makes cancellation fast during a long prompt prefill.
 
 The process is not killed. Tokens produced before the cancel are returned. Only the in-progress batch is discarded. A cancel that aborts a decode also clears the prompt cache.
@@ -27,11 +28,17 @@ The process is not killed. Tokens produced before the cancel are returned. Only 
 ## API
 
 - `LLM.cancel()`: request cancellation. Safe from any thread.
+
 - `LLM.cancel_requested`: read-only `bool`. True until the next generation starts.
+
 - `LLM.install_sigint_handler()`: opt-in Ctrl-C handler. Returns a handle with `.restore()` that is also a context manager.
+
 - `core.Session.cancel()`: stop a running `generate()`, `stream()` or `generate_batch()`.
+
 - `core.TokenStream.close()`: cancel, wait for the worker, and free the `Session`. Idempotent.
+
 - `core.Transcriber.cancel()`: stop a running `transcribe()`.
+
 - `SDContext.cancel(mode=CancelMode.ALL)`: stop image or video generation.
 
 ## Examples

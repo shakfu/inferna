@@ -153,7 +153,9 @@ embedder.cache_clear()
 ```
 
 - `cache_enabled` is `True` when the cache exists.
+
 - `cache_info()` returns `None` when the cache is off.
+
 - `cache_max_memory_bytes` caps the estimated payload at 8 bytes per float.
 
 ## Threads

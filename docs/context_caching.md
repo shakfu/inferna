@@ -15,6 +15,7 @@ This page covers how `LLM` and `core.Session` keep a context and its KV cache be
 `LLM` creates a new `Session` when:
 
 1. No `Session` exists yet (first generation, or after `close()` / `reset_context()`).
+
 2. The required size exceeds the current `Session`'s `n_ctx`.
 
 A `Session` never shrinks. A smaller request reuses the larger `Session`.
@@ -37,8 +38,11 @@ r2 = llm("You are a poet.\n\nWrite about snow.", config=config)
 Rules:
 
 - The last prompt token is always decoded, so the sampler gets fresh logits.
+
 - Tokens after the shared prefix are removed from the KV cache. Earlier calls cannot leak into a new prompt.
+
 - Recurrent models cannot remove a KV suffix. The cache resets to empty for them.
+
 - A cancel that aborts a decode, a decode error, `Session.set_loras()` and `Session.generate_batch()` clear the cache.
 
 With `core.Session` directly, `GenerateResult.n_cached` reports how many prompt tokens were reused. `Session.cached_tokens` lists the tokens the next call can reuse.
@@ -85,8 +89,11 @@ finally:
 Frees the `Session`, the embedder, and the LoRA apply-list.
 
 - Safe to call more than once.
+
 - The model stays loaded.
+
 - The instance stays usable. The next call creates a new `Session`.
+
 - LoRA adapters are no longer applied. Call `load_lora()` again to restore them.
 
 ### `LLM.reset_context()`
@@ -124,7 +131,9 @@ ctx.kv_cache_clear()  # clear the KV cache, keep the context
 ## Memory tips
 
 1. Use the context manager, or call `close()`, in long-running applications.
+
 2. Set `n_ctx` in `GenerationConfig` to cap the `Session` size.
+
 3. Check GPU memory with `nvidia-smi` or Activity Monitor.
 
 ## Example: long-running service
