@@ -1,6 +1,8 @@
 # Embedder
 
-The `Embedder` class generates vector embeddings from text using llama.cpp embedding models in GGUF format.
+`inferna.embedder.Embedder` generates vector embeddings from text with a GGUF embedding model. It runs on `core.Embedder`, which puts several texts in one decode and pools in C++. It adds an optional LRU cache and returns `list[float]`.
+
+For direct access to `core.Embedder`, see [Low-level: `core.Embedder`](#low-level-coreembedder). `LLM.embed()` embeds with a generation model's weights.
 
 ## Basic Usage
 
@@ -36,7 +38,10 @@ embedder = Embedder(
     n_batch=512,         # Batch size for processing
     n_gpu_layers=-1,     # GPU layers (-1 = all)
     pooling="mean",      # Pooling strategy
-    normalize=True       # L2 normalize embeddings
+    normalize=True,      # L2 normalize embeddings
+    verbose=False,       # Keep llama.cpp logging
+    cache_size=0,        # Max cached embeddings (0 = no cache)
+    cache_max_memory_bytes=0,  # Cache memory cap (0 = count limit only)
 )
 ```
 
@@ -47,7 +52,7 @@ embedder = Embedder(
 | `mean` | Average all token embeddings (default) |
 | `cls` | Use first token embedding (CLS token) |
 | `last` | Use last token embedding |
-| `none` | Return all token embeddings |
+| `none` | Same as `mean`; kept for compatibility |
 
 ```python
 from inferna.embedder import Embedder, PoolingType
@@ -78,7 +83,7 @@ embedding = embedder.embed("Your text here")
 
 ### embed_batch()
 
-Embed multiple texts efficiently:
+Embed multiple texts, several per decode:
 
 ```python
 embeddings = embedder.embed_batch([
@@ -89,14 +94,16 @@ embeddings = embedder.embed_batch([
 # Returns: list[list[float]]
 ```
 
+A text's vector varies slightly with the texts that share its decode. ggml's larger matrix multiplies round differently. The measured difference is about 1e-4 in `1 - cos`.
+
 ### embed_documents()
 
-Embed documents with optional progress tracking:
+Embed documents in groups of 10, with optional progress output:
 
 ```python
 embeddings = embedder.embed_documents(
     ["doc1", "doc2", "doc3"],
-    show_progress=True  # Display progress bar
+    show_progress=True  # prints "Embedded N/total documents"
 )
 ```
 
@@ -108,12 +115,11 @@ Get embedding with additional metadata:
 result = embedder.embed_with_info("Your text here")
 print(f"Embedding: {result.embedding[:5]}...")
 print(f"Token count: {result.token_count}")
-print(f"Truncated: {result.truncated}")
 ```
 
 ### embed_iter()
 
-Generator for memory-efficient batch embedding:
+Generator that yields one embedding at a time. It calls `embed()` per text, so it does not batch:
 
 ```python
 for embedding in embedder.embed_iter(large_text_list):
@@ -128,7 +134,31 @@ print(f"Dimension: {embedder.dimension}")  # e.g., 384
 
 # Check if normalized
 print(f"Normalized: {embedder.normalize}")
+
+# Pooling name: "mean", "cls", "last" or "none"
+print(f"Pooling: {embedder.pooling}")
 ```
+
+## Cache
+
+`cache_size > 0` enables an LRU cache keyed by text. `embed()` and `embed_batch()` read and fill it.
+
+```python
+embedder = Embedder("model.gguf", cache_size=1000, cache_max_memory_bytes=100_000_000)
+embedder.embed("hello")
+embedder.embed("hello")  # cache hit
+info = embedder.cache_info()  # CacheInfo(hits, misses, maxsize, currsize, memory_bytes)
+print(info.hits, info.misses)  # 1 1
+embedder.cache_clear()
+```
+
+- `cache_enabled` is `True` when the cache exists.
+- `cache_info()` returns `None` when the cache is off.
+- `cache_max_memory_bytes` caps the estimated payload at 8 bytes per float.
+
+## Threads
+
+One `Embedder` serves one caller at a time. A concurrent call from another thread raises `RuntimeError`. Create one `Embedder` per thread. See [threading.md](threading.md).
 
 ## Context Manager
 
@@ -187,10 +217,32 @@ for score, text in sorted(zip(scores, documents), reverse=True)[:2]:
 
 ## Performance Tips
 
-1. **Batch Processing**: Use `embed_batch()` instead of multiple `embed()` calls
+1. **Batch Processing**: Use `embed_batch()` instead of multiple `embed()` calls. It decodes several texts at once
 
 2. **GPU Acceleration**: Set `n_gpu_layers=-1` to use all GPU layers
 
 3. **Context Size**: Match `n_ctx` to your model's training context
 
-4. **Memory Efficiency**: Use `embed_iter()` for large datasets
+4. **Large datasets**: Call `embed_batch()` on slices to bound memory. `embed_iter()` bounds memory but embeds one text per decode
+
+## Low-level: `core.Embedder`
+
+`core.Embedder` takes a loaded `core.Model`, so several embedders and sessions can share one copy of the weights. `embed()` takes a list of texts and runs without the GIL.
+
+```python
+from inferna import core
+
+model = core.Model("models/bge-small-en-v1.5-q8_0.gguf")
+emb = core.Embedder(model, n_ctx=512, n_batch=512, pooling="mean", normalize=True)
+
+views = emb.embed(["first text", "second text"])  # one float32 memoryview per text
+vec = views[0].tolist()                             # or numpy.asarray(views[0])
+
+pairs = emb.embed(["first text"], return_counts=True)  # [(memoryview, n_tokens)]
+print(emb.n_embd, emb.max_tokens)
+emb.close()
+```
+
+`pooling` is `"mean"`, `"cls"` or `"last"`.
+
+A text longer than `min(n_ctx, n_batch)` tokens is truncated. `max_tokens` reports that limit. `Embedder` has the same limit.

@@ -10,11 +10,13 @@ The llama.cpp integration provides multiple layers of API access:
 
 - **Streaming**: Token-by-token output with callbacks for real-time applications
 
-- **Batch Processing**: 3-10x throughput improvements for bulk workloads
+- **`inferna.core`**: `Model` and `Session` run generation in C++ without the GIL; one `Model` serves sessions on several threads
+
+- **Batch Processing**: `Session.generate_batch` decodes up to `n_seq_max` prompts together
 
 - **Server Launcher**: `LlamaServer` starts and manages the upstream `llama-server` binary
 
-- **Advanced Features**: Speculative decoding (2-3x speedup), context caching, GGUF manipulation
+- **Advanced Features**: Speculative decoding, context caching, GGUF manipulation
 
 Key configuration options include `temperature`, `top_p`, `top_k` for sampling control, and `n_gpu_layers`, `n_ctx`, `n_batch` for performance tuning.
 
@@ -40,7 +42,7 @@ Image generation supports multiple model architectures:
 
 - **Image-to-Image**: Transform existing images with text guidance
 
-- **Video Generation**: Frame sequences with Wan/CogVideoX models
+- **Video Generation**: Frame sequences with Wan models
 
 - **Upscaling**: ESRGAN-based resolution enhancement
 

@@ -12,19 +12,19 @@ inferna is a zero-dependency Python library for local AI inference. It provides 
 
 ### Zero Dependencies
 
-Unlike other Python LLM libraries that require PyTorch, TensorFlow, or other heavy frameworks, inferna compiles directly against the C++ libraries. The only requirement is a GGUF model file.
+inferna compiles directly against the C++ libraries. It needs no PyTorch, TensorFlow or other Python package at runtime. You supply the model files: GGUF for llama.cpp, ggml `.bin` for whisper.cpp, GGUF or safetensors for stable-diffusion.cpp.
 
 ### High Performance
 
 By wrapping optimized C++ code with nanobind (a low-overhead binding generator that reads upstream C/C++ headers directly), inferna achieves near-native performance:
 
-- GPU acceleration via Metal (macOS), CUDA (NVIDIA), Vulkan (cross-platform)
+- GPU acceleration via Metal (macOS), CUDA (NVIDIA), ROCm (AMD), Vulkan (cross-platform) and SYCL (Intel)
 
-- Efficient memory management with KV caching
+- Generation, embedding and transcription loops in C++ without the GIL (`inferna.core`)
 
-- Batch processing for 3-10x throughput improvements
+- Free-threaded CPython 3.13t and 3.14t support
 
-- Speculative decoding for 2-3x faster generation
+- KV prefix caching, batch processing and speculative decoding
 
 ### Pythonic API
 
@@ -71,10 +71,7 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 git clone https://github.com/shakfu/inferna.git
 cd inferna
 
-# Sync dependencies (uv creates the virtual environment automatically)
-uv sync
-
-# Build inferna
+# Build the C++ dependencies, then install inferna (uv creates the virtual environment)
 make
 
 # Download a test model
@@ -105,7 +102,7 @@ uv run pytest tests/
 Common uv commands for development:
 
 ```bash
-uv sync              # Install/sync all dependencies
+uv sync              # Install/sync dependencies (after `make` has built thirdparty/)
 uv add package       # Add a new dependency
 uv run python ...    # Run Python in the virtual environment
 uv run pytest ...    # Run pytest

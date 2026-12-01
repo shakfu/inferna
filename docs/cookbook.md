@@ -1,6 +1,6 @@
 # Inferna Cookbook
 
-Common patterns and recipes for using inferna effectively.
+Common patterns and recipes for using inferna.
 
 ## Table of Contents
 
@@ -15,6 +15,8 @@ Common patterns and recipes for using inferna effectively.
 5. [Integration Patterns](#integration-patterns)
 
 6. [Error Handling](#error-handling)
+
+`LLM` calls return a `Response`. It prints like a string. Use `.text` for the `str`.
 
 ## Text Generation Patterns
 
@@ -31,7 +33,7 @@ config = GenerationConfig(
 
 def ask_question(question: str) -> str:
     prompt = f"Question: {question}\nAnswer:"
-    return gen(prompt, config=config)
+    return gen(prompt, config=config).text
 
 print(ask_question("What is Python?"))
 print(ask_question("Who invented the telephone?"))
@@ -51,178 +53,171 @@ config = GenerationConfig(
 
 def write_story(theme: str) -> str:
     prompt = f"Write a short story about {theme}:"
-    return gen(prompt, config=config, stream=False)
+    return gen(prompt, config=config).text
 
-story = write_story("a robot learning to paint")
-print(story)
+print(write_story("a robot learning to paint"))
 ```
 
 ### Code Generation
 
-```python
+````python
 from inferna import LLM, GenerationConfig
 
-gen = LLM("models/codellama.gguf")  # Use code-specific model
+gen = LLM("models/codellama.gguf")  # Use a code model
 config = GenerationConfig(
     temperature=0.2,  # Low for correct syntax
     max_tokens=300,
-    stop_sequences=["```"]  # Stop at code fence
+    stop_sequences=["```"]  # Stop at the closing code fence
 )
 
 def generate_code(task: str, language: str = "python") -> str:
-    prompt = f"""Write a {language} function to {task}:
+    prompt = f"Write a {language} function to {task}:\n\n```{language}\n"
+    return gen(prompt, config=config).text
 
-```{language}
-""" return gen(prompt, config=config)
-
-code = generate_code("calculate fibonacci numbers", "python") print(code)
-```
+print(generate_code("calculate fibonacci numbers", "python"))
+````
 
 ### Summarization
 
 ```python
 from inferna import LLM, GenerationConfig
 
-gen = LLM("models/llama.gguf") config = GenerationConfig( temperature=0.3, max_tokens=150 )
+gen = LLM("models/llama.gguf")
+config = GenerationConfig(temperature=0.3, max_tokens=150)
 
-def summarize(text: str, max_words: int = 50) -> str: prompt = f"""Summarize the following text in {max_words} words or less:
+def summarize(text: str, max_words: int = 50) -> str:
+    prompt = f"Summarize the following text in {max_words} words or less:\n\n{text}\n\nSummary:"
+    return gen(prompt, config=config).text
 
-{text}
-
-Summary:""" return gen(prompt, config=config)
-
-long_text = """ [Your long text here...] """
-
-summary = summarize(long_text) print(summary)
+long_text = """[Your long text here...]"""
+print(summarize(long_text))
 ```
 
 ## Chat Applications
 
 ### Simple Chatbot
 
+`LLM.chat` renders the model's chat template from the message list.
+
 ```python
 from inferna import LLM, GenerationConfig
 
-class SimpleChatbot: def __init__(self, model_path: str, system_prompt: str = "You are a helpful assistant."): self.gen = LLM(model_path) self.config = GenerationConfig(temperature=0.7, max_tokens=200) self.history = [{"role": "system", "content": system_prompt}]
+class SimpleChatbot:
+    def __init__(self, model_path: str, system_prompt: str = "You are a helpful assistant."):
+        self.gen = LLM(model_path)
+        self.config = GenerationConfig(temperature=0.7, max_tokens=200)
+        self.history = [{"role": "system", "content": system_prompt}]
 
     def chat(self, user_message: str) -> str:
-        # Add user message
         self.history.append({"role": "user", "content": user_message})
-
-        # Format conversation
-        prompt = self._format_history()
-
-        # Generate response
-        response = self.gen(prompt, config=self.config)
-
-        # Add assistant response
-        self.history.append({"role": "assistant", "content": response})
-
-        return response
-
-    def _format_history(self) -> str:
-        parts = []
-        for msg in self.history:
-            role = msg["role"].capitalize()
-            content = msg["content"]
-            parts.append(f"{role}: {content}")
-        parts.append("Assistant:")
-        return "\n\n".join(parts)
+        reply = self.gen.chat(self.history, config=self.config).text
+        self.history.append({"role": "assistant", "content": reply})
+        return reply
 
     def clear_history(self):
-        system_prompt = self.history[0] if self.history else None
-        self.history = [system_prompt] if system_prompt else []
+        self.history = self.history[:1]  # keep the system prompt
 
-# Usage
-bot = SimpleChatbot("models/llama.gguf", system_prompt="You are a Python expert.") print(bot.chat("What is a decorator?")) print(bot.chat("Can you show an example?"))
+bot = SimpleChatbot("models/llama.gguf", system_prompt="You are a Python expert.")
+print(bot.chat("What is a decorator?"))
+print(bot.chat("Can you show an example?"))
 ```
+
+Each turn resends the history. The prompt cache reuses the KV of the shared prefix, so only the new turn is decoded. See [Context Caching](context_caching.md).
+
+For templates with a thinking mode (Qwen3, for example), pass `enable_thinking=False` to `chat()` to suppress reasoning output.
 
 ### Streaming Chatbot
 
 ```python
 from inferna import LLM, GenerationConfig
 
-class StreamingChatbot: def __init__(self, model_path: str): self.gen = LLM(model_path) self.config = GenerationConfig(temperature=0.7, max_tokens=300)
+class StreamingChatbot:
+    def __init__(self, model_path: str):
+        self.gen = LLM(model_path)
+        self.config = GenerationConfig(temperature=0.7, max_tokens=300)
 
     def chat_stream(self, message: str):
-        """Yield response chunks as they're generated."""
-        prompt = f"User: {message}\n\nAssistant:"
+        """Yield response chunks as they are generated."""
+        messages = [{"role": "user", "content": message}]
+        yield from self.gen.chat(messages, config=self.config, stream=True)
 
-        for chunk in self.gen(prompt, config=self.config, stream=True):
-            yield chunk
-
-# Usage
 bot = StreamingChatbot("models/llama.gguf")
 
-print("User: Tell me about Python") print("Bot: ", end="") for chunk in bot.chat_stream("Tell me about Python"): print(chunk, end="", flush=True) print()
+print("User: Tell me about Python")
+print("Bot: ", end="")
+for chunk in bot.chat_stream("Tell me about Python"):
+    print(chunk, end="", flush=True)
+print()
 ```
 
 ## Structured Output
 
 ### JSON Generation
 
+`response_format={"type": "json_object"}` constrains the output to valid JSON. `Response.parsed` holds the parsed value, or `None` if `max_tokens` cut it off.
+
 ```python
-from inferna import LLM, GenerationConfig import json
+import json
+from inferna import LLM, GenerationConfig
 
-gen = LLM("models/llama.gguf") config = GenerationConfig( temperature=0.3, max_tokens=200, stop_sequences=["}"] )
+gen = LLM("models/llama.gguf")
+config = GenerationConfig(temperature=0.3, max_tokens=200)
 
-def generate_json(prompt: str) -> dict: full_prompt = f"""{prompt}
+def generate_json(prompt: str):
+    r = gen(f"{prompt}\nRespond with JSON only.", config=config,
+            response_format={"type": "json_object"})
+    return r.parsed
 
-Respond with valid JSON only:
-
-{{"""
-
-    response = gen(full_prompt, config=config)
-    json_str = "{" + response + "}"
-
-    try:
-        return json.loads(json_str)
-    except json.JSONDecodeError:
-        return None
-
-# Example
-result = generate_json("Create a person with name, age, and occupation") print(json.dumps(result, indent=2))
+result = generate_json("Create a person with name, age, and occupation")
+print(json.dumps(result, indent=2))
 ```
 
 ### Constrained Generation with JSON Schema
 
-Uses the pure Python JSON schema-to-grammar converter (vendored from llama.cpp, no C++ dependency).
-
 ```python
-from inferna import LLM, GenerationConfig from inferna.llama.llama_cpp import json_schema_to_grammar
+from inferna import LLM, GenerationConfig
 
-# Define JSON schema
-schema = { "type": "object", "properties": { "name": {"type": "string"}, "age": {"type": "integer"}, "email": {"type": "string"} }, "required": ["name", "age", "email"] }
-
-# Convert to grammar
-grammar = json_schema_to_grammar(schema)
+schema = {
+    "type": "object",
+    "properties": {
+        "name": {"type": "string"},
+        "age": {"type": "integer"},
+        "email": {"type": "string"},
+    },
+    "required": ["name", "age", "email"],
+}
 
 gen = LLM("models/llama.gguf")
-
-# Note: Grammar support requires additional integration
-# This shows the concept; actual implementation may vary
+r = gen(
+    "Invent a user profile.",
+    config=GenerationConfig(max_tokens=200),
+    response_format={"type": "json_schema", "schema": schema},
+)
+print(r.parsed)  # {"name": ..., "age": ..., "email": ...}
 ```
+
+`response_format` also accepts a pydantic `BaseModel` subclass. To get the GBNF grammar itself, use `inferna.llama.llama_cpp.json_schema_to_grammar(schema)`.
 
 ### List Generation
 
 ```python
 from inferna import LLM, GenerationConfig
 
-gen = LLM("models/llama.gguf") config = GenerationConfig( temperature=0.5, max_tokens=200 )
+gen = LLM("models/llama.gguf")
+config = GenerationConfig(temperature=0.5, max_tokens=200)
 
-def generate_list(topic: str, count: int = 5) -> list: prompt = f"List {count} {topic} (one per line):\n\n1." response = gen(prompt, config=config)
+def generate_list(topic: str, count: int = 5) -> list:
+    prompt = f"List {count} {topic} (one per line):\n\n1."
+    text = "1." + gen(prompt, config=config).text
 
-    # Parse numbered list
-    items = ["1." + response]
-    for item in items[0].split("\n"):
-        item = item.strip()
-        if item and item[0].isdigit():
-            items.append(item.split(".", 1)[1].strip())
-
+    items = []
+    for line in text.split("\n"):
+        line = line.strip()
+        if line and line[0].isdigit() and "." in line:
+            items.append(line.split(".", 1)[1].strip())
     return items[:count]
 
-# Example
-cities = generate_list("major cities in Europe", 5) print(cities)
+print(generate_list("major cities in Europe", 5))
 ```
 
 ## Performance Patterns
@@ -230,83 +225,65 @@ cities = generate_list("major cities in Europe", 5) print(cities)
 ### Batch Processing with Progress
 
 ```python
-from tqdm import tqdm from inferna import batch_generate, GenerationConfig
+from tqdm import tqdm
+from inferna import batch_generate, GenerationConfig
 
-def process_batch_with_progress(prompts: list, model_path: str) -> list: config = GenerationConfig(max_tokens=50, temperature=0.7)
-
-    # Split into chunks for progress tracking
+def process_batch_with_progress(prompts: list, model_path: str) -> list:
+    config = GenerationConfig(max_tokens=50, temperature=0.7)
     chunk_size = 10
-    chunks = [prompts[i:i+chunk_size] for i in range(0, len(prompts), chunk_size)]
+    chunks = [prompts[i:i + chunk_size] for i in range(0, len(prompts), chunk_size)]
 
     results = []
     for chunk in tqdm(chunks, desc="Processing batches"):
-        batch_results = batch_generate(chunk, model_path=model_path, config=config)
-        results.extend(batch_results)
-
+        results.extend(r.text for r in batch_generate(chunk, model_path=model_path, config=config))
     return results
 
-# Usage
-prompts = [f"What is {i}+{i}?" for i in range(100)] results = process_batch_with_progress(prompts, "models/llama.gguf")
+prompts = [f"What is {i}+{i}?" for i in range(100)]
+results = process_batch_with_progress(prompts, "models/llama.gguf")
 ```
+
+`batch_generate` loads the model on each call. For repeated batches, create one `BatchGenerator` and reuse it.
 
 ### Parallel Generation with Threading
 
+Load the model once. Give each thread its own `core.Session`. See [Threading](threading.md).
+
 ```python
-from inferna import LLM, GenerationConfig import concurrent.futures import threading
+import concurrent.futures
+import threading
+from inferna import core
+from inferna.utils.platform import resolve_n_threads
 
-# Create thread-local generators
-thread_local = threading.local()
-
-def get_generator(model_path: str) -> LLM: if not hasattr(thread_local, "generator"): thread_local.generator = LLM(model_path) return thread_local.generator
-
-def generate_parallel(prompts: list, model_path: str, max_workers: int = 4) -> list: """Generate responses in parallel using multiple threads."""
+def generate_parallel(prompts: list, model_path: str, max_workers: int = 4) -> list:
+    model = core.Model(model_path)
+    n_threads = resolve_n_threads(share=max_workers)
+    local = threading.local()
 
     def process_prompt(prompt: str) -> str:
-        gen = get_generator(model_path)
-        config = GenerationConfig(max_tokens=100)
-        return gen(prompt, config=config)
+        if not hasattr(local, "session"):
+            local.session = core.Session(model, n_ctx=2048, n_threads=n_threads, n_threads_batch=n_threads)
+        return local.session.generate(prompt, max_tokens=100).text
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
-        results = list(executor.map(process_prompt, prompts))
+        return list(executor.map(process_prompt, prompts))
 
-    return results
-
-# Usage
-prompts = ["Question 1", "Question 2", "Question 3", "Question 4"] results = generate_parallel(prompts, "models/llama.gguf", max_workers=2)
+prompts = ["Question 1", "Question 2", "Question 3", "Question 4"]
+results = generate_parallel(prompts, "models/llama.gguf", max_workers=2)
 ```
 
 ### Memory-Efficient Generation
 
 ```python
-from inferna import LLM, GenerationConfig, estimate_memory_usage
+from inferna import LLM, GenerationConfig, estimate_gpu_layers
 
-def create_memory_efficient_generator(model_path: str, available_memory_mb: int): """Create generator optimized for available memory."""
-
-    # Estimate memory needs
-    memory_info = estimate_memory_usage(
-        model_path,
-        n_ctx=2048,
-        n_batch=512
-    )
-
-    # Adjust parameters if needed
+def create_memory_efficient_generator(model_path: str, gpu_memory_mb: int) -> LLM:
+    """Offload as many layers as fit in gpu_memory_mb."""
     n_ctx = 2048
-    n_batch = 512
-    n_gpu_layers = -1
+    estimate = estimate_gpu_layers(model_path, gpu_memory_mb=gpu_memory_mb, ctx_size=n_ctx)
+    if estimate.layers == 0:
+        n_ctx = 1024  # CPU only: use a smaller context
 
-    if memory_info.total_mb > available_memory_mb:
-        # Reduce context
-        n_ctx = 1024
-        n_batch = 256
-        n_gpu_layers = 0  # CPU only if memory constrained
-        memory_info = estimate_memory_usage(model_path, n_ctx=n_ctx, n_batch=n_batch)
-
-    config = GenerationConfig(
-        n_ctx=n_ctx,
-        n_batch=n_batch,
-        n_gpu_layers=n_gpu_layers
-    )
-
+    config = GenerationConfig(n_ctx=n_ctx, n_batch=512, n_gpu_layers=estimate.layers)
     return LLM(model_path, config=config)
 ```
 
@@ -314,70 +291,116 @@ def create_memory_efficient_generator(model_path: str, available_memory_mb: int)
 
 ### FastAPI Server
 
+`AsyncLLM` runs generation off the event loop and serializes concurrent requests.
+
 ```python
-from fastapi import FastAPI, HTTPException from pydantic import BaseModel from inferna import LLM, GenerationConfig
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel
+from inferna import AsyncLLM, GenerationConfig
 
 app = FastAPI()
+generator = AsyncLLM("models/llama.gguf")
 
-# Initialize generator at startup
-generator = LLM("models/llama.gguf")
+class GenerateRequest(BaseModel):
+    prompt: str
+    max_tokens: int = 200
+    temperature: float = 0.7
 
-class GenerateRequest(BaseModel): prompt: str max_tokens: int = 200 temperature: float = 0.7
+class GenerateResponse(BaseModel):
+    text: str
 
-class GenerateResponse(BaseModel): text: str
-
-@app.post("/generate", response_model=GenerateResponse) async def generate_text(request: GenerateRequest): try: config = GenerationConfig( max_tokens=request.max_tokens, temperature=request.temperature ) result = generator(request.prompt, config=config) return GenerateResponse(text=result) except Exception as e: raise HTTPException(status_code=500, detail=str(e))
+@app.post("/generate", response_model=GenerateResponse)
+async def generate_text(request: GenerateRequest):
+    try:
+        config = GenerationConfig(max_tokens=request.max_tokens, temperature=request.temperature)
+        result = await generator(request.prompt, config=config)
+        return GenerateResponse(text=result.text)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 # Run with: uvicorn server:app --reload
 ```
 
 ### Flask Streaming Server
 
+Flask serves requests on several threads. Each thread needs its own `Session`; one `core.Model` holds the weights.
+
 ```python
-from flask import Flask, request, Response, stream_with_context from inferna import LLM, GenerationConfig import json
+import json
+import threading
+from flask import Flask, request, Response, stream_with_context
+from inferna import core
 
-app = Flask(__name__) generator = LLM("models/llama.gguf")
+app = Flask(__name__)
+model = core.Model("models/llama.gguf")
+_local = threading.local()
 
-@app.route("/generate-stream", methods=["POST"]) def generate_stream(): data = request.json prompt = data.get("prompt", "") config = GenerationConfig( max_tokens=data.get("max_tokens", 200), temperature=data.get("temperature", 0.7) )
+def get_session() -> core.Session:
+    if not hasattr(_local, "session"):
+        _local.session = core.Session(model, n_ctx=4096)
+    return _local.session
+
+@app.route("/generate-stream", methods=["POST"])
+def generate_stream():
+    data = request.json
+    prompt = data.get("prompt", "")
+    opts = core.SamplerOptions()
+    opts.temperature = data.get("temperature", 0.7)
+    max_tokens = data.get("max_tokens", 200)
 
     def generate():
-        for chunk in generator(prompt, config=config, stream=True):
-            yield f"data: {json.dumps({'text': chunk})}\n\n"
+        with get_session().stream(prompt, opts, max_tokens=max_tokens) as ts:
+            for chunk in ts:
+                yield f"data: {json.dumps({'text': chunk})}\n\n"
 
-    return Response(
-        stream_with_context(generate()),
-        mimetype="text/event-stream"
-    )
+    return Response(stream_with_context(generate()), mimetype="text/event-stream")
 
 # Run with: flask run
 ```
 
+Closing the stream, for example on client disconnect, cancels generation.
+
 ### Gradio Interface
 
 ```python
-import gradio as gr from inferna import LLM, GenerationConfig
+import gradio as gr
+from inferna import LLM, GenerationConfig
 
 generator = LLM("models/llama.gguf")
 
-def generate_response(prompt, temperature, max_tokens): config = GenerationConfig( temperature=temperature, max_tokens=max_tokens ) return generator(prompt, config=config)
+def generate_response(prompt, temperature, max_tokens):
+    config = GenerationConfig(temperature=temperature, max_tokens=int(max_tokens))
+    return generator(prompt, config=config).text
 
-interface = gr.Interface( fn=generate_response, inputs=[ gr.Textbox(label="Prompt", lines=5), gr.Slider(0, 1, value=0.7, label="Temperature"), gr.Slider(50, 500, value=200, step=50, label="Max Tokens") ], outputs=gr.Textbox(label="Response", lines=10), title="Inferna Text Generator" )
+interface = gr.Interface(
+    fn=generate_response,
+    inputs=[
+        gr.Textbox(label="Prompt", lines=5),
+        gr.Slider(0, 1, value=0.7, label="Temperature"),
+        gr.Slider(50, 500, value=200, step=50, label="Max Tokens"),
+    ],
+    outputs=gr.Textbox(label="Response", lines=10),
+    title="Inferna Text Generator",
+)
 
 interface.launch()
 ```
+
+Gradio runs one call per event at a time by default (`concurrency_limit=1`; see [Gradio queuing](https://gradio.app/guides/queuing)). Raising it requires one `Session` per worker, as in the Flask recipe.
 
 ## Error Handling
 
 ### Robust Generation with Retries
 
 ```python
-from inferna import LLM, GenerationConfig import time
+import time
+from inferna import LLM, GenerationConfig
 
-def generate_with_retry( gen: LLM, prompt: str, config: GenerationConfig, max_retries: int = 3 ) -> str: """Generate with exponential backoff retry."""
-
+def generate_with_retry(gen: LLM, prompt: str, config: GenerationConfig, max_retries: int = 3) -> str:
+    """Generate with exponential backoff retry."""
     for attempt in range(max_retries):
         try:
-            return gen(prompt, config=config)
+            return gen(prompt, config=config).text
         except Exception as e:
             if attempt == max_retries - 1:
                 raise
@@ -385,68 +408,68 @@ def generate_with_retry( gen: LLM, prompt: str, config: GenerationConfig, max_re
             print(f"Error: {e}. Retrying in {wait_time}s...")
             time.sleep(wait_time)
 
-# Usage
-gen = LLM("models/llama.gguf") config = GenerationConfig(max_tokens=100)
+gen = LLM("models/llama.gguf")
+config = GenerationConfig(max_tokens=100)
 
-try: result = generate_with_retry(gen, "Test prompt", config) print(result) except Exception as e: print(f"Failed after retries: {e}")
+try:
+    print(generate_with_retry(gen, "Test prompt", config))
+except Exception as e:
+    print(f"Failed after retries: {e}")
 ```
 
 ### Timeout Handling
 
+`llm.cancel()` is safe from any thread. A timer thread enforces the deadline. The call returns the text produced so far, with `finish_reason == "cancelled"`.
+
 ```python
-from inferna import LLM, GenerationConfig import signal from contextlib import contextmanager
+import threading
+from inferna import LLM, GenerationConfig
 
-class TimeoutError(Exception): pass
+gen = LLM("models/llama.gguf")
 
-@contextmanager def time_limit(seconds): def signal_handler(signum, frame): raise TimeoutError("Timed out") signal.signal(signal.SIGALRM, signal_handler) signal.alarm(seconds) try: yield finally: signal.alarm(0)
-
-def generate_with_timeout(prompt: str, timeout_seconds: int = 30) -> str: gen = LLM("models/llama.gguf") config = GenerationConfig(max_tokens=200)
-
+def generate_with_timeout(prompt: str, timeout_seconds: float = 30) -> str:
+    timer = threading.Timer(timeout_seconds, gen.cancel)
+    timer.start()
     try:
-        with time_limit(timeout_seconds):
-            return gen(prompt, config=config)
-    except TimeoutError:
-        return "Generation timed out"
+        r = gen(prompt, config=GenerationConfig(max_tokens=200))
+    finally:
+        timer.cancel()
+    if r.finish_reason == "cancelled":
+        return r.text + " [timed out]"
+    return r.text
 
-# Usage
-result = generate_with_timeout("Generate a very long essay", timeout_seconds=10)
+print(generate_with_timeout("Generate a very long essay", timeout_seconds=10))
 ```
+
+A `signal.alarm` handler does not work here. Generation runs in C++ without the GIL, so the handler runs only after the call returns. See [Cancelling](cancelling.md).
 
 ### Validation and Sanitization
 
 ```python
-from inferna import LLM, GenerationConfig import re
+import re
+from inferna import LLM, GenerationConfig
 
-def safe_generate(prompt: str, model_path: str) -> str: """Generate with input validation and output sanitization."""
+gen = LLM("models/llama.gguf")
 
-    # Validate input
+def safe_generate(prompt: str) -> str:
+    """Generate with input validation and output sanitization."""
     if not prompt or len(prompt) < 3:
         raise ValueError("Prompt too short")
-
     if len(prompt) > 1000:
         raise ValueError("Prompt too long")
 
-    # Sanitize prompt
-    prompt = prompt.strip()
-    prompt = re.sub(r'\s+', ' ', prompt)  # Normalize whitespace
+    prompt = re.sub(r"\s+", " ", prompt.strip())  # Normalize whitespace
 
-    # Generate
-    gen = LLM(model_path)
-    config = GenerationConfig(
-        max_tokens=200,
-        temperature=0.7
-    )
+    config = GenerationConfig(max_tokens=200, temperature=0.7)
+    response = gen(prompt, config=config).text
 
-    response = gen(prompt, config=config)
-
-    # Sanitize response
     response = response.strip()
-    response = re.sub(r'\n{3,}', '\n\n', response)  # Max 2 newlines
+    return re.sub(r"\n{3,}", "\n\n", response)  # At most 2 newlines
 
-    return response
-
-# Usage
-try: result = safe_generate("What is AI?", "models/llama.gguf") print(result) except ValueError as e: print(f"Invalid input: {e}")
+try:
+    print(safe_generate("What is AI?"))
+except ValueError as e:
+    print(f"Invalid input: {e}")
 ```
 
 ## Tips and Tricks
@@ -458,11 +481,14 @@ try: result = safe_generate("What is AI?", "models/llama.gguf") print(result) ex
 prompt = "Write a Python function that takes a list of integers and returns the sum"
 
 # Use examples (few-shot)
-prompt = """ Q: What is 2+2? A: 4
+prompt = """Q: What is 2+2?
+A: 4
 
-Q: What is 3+3? A: 6
+Q: What is 3+3?
+A: 6
 
-Q: What is 5+5? A:"""
+Q: What is 5+5?
+A:"""
 
 # Set context
 prompt = "You are an expert Python programmer. Explain list comprehensions in simple terms:"
@@ -471,14 +497,13 @@ prompt = "You are an expert Python programmer. Explain list comprehensions in si
 ### Response Post-Processing
 
 ```python
-def clean_response(response: str) -> str: """Clean up generated response."""
-
-    # Remove common artifacts
+def clean_response(response: str) -> str:
+    """Clean up generated response."""
     response = response.strip()
     response = response.replace("</s>", "")
     response = response.replace("<|endoftext|>", "")
 
-    # Remove incomplete sentences
+    # Drop a trailing incomplete sentence
     sentences = response.split(".")
     if sentences[-1] and not sentences[-1].endswith("?"):
         sentences = sentences[:-1]
@@ -491,3 +516,5 @@ def clean_response(response: str) -> str: """Clean up generated response."""
 - [User Guide](user_guide.md) - Complete API documentation
 
 - [API Reference](api_reference.md) - Detailed API docs
+
+- [Threading](threading.md) and [Cancelling](cancelling.md)

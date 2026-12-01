@@ -1,8 +1,8 @@
 name: _gpu-smoke
 
 # Reusable smoke-test job for GPU wheels. Called by build-gpu-wheels-abi3.yml
-# after the per-backend build jobs complete. Each entry of the matrix is gated on whether the
-# corresponding backend was actually requested by the caller.
+# after the per-backend build jobs complete. Each matrix entry runs only
+# when the caller's build of that backend succeeded.
 #
 # Scope: this is intentionally a *packaging* smoke test, not a runtime
 # test. Stock GitHub runners have no GPU drivers, so `import inferna`
@@ -14,6 +14,7 @@ name: _gpu-smoke
 #   - core metadata is visible (`pip show`)
 #   - the wheel contents look right (expected top-level package, no
 #     stray files)
+#   - on Windows, every bundled ggml-*.dll loads (needs no GPU)
 # Actual GPU-backed inference is exercised by users on real hardware.
 
 on:
@@ -207,3 +208,68 @@ jobs:
           PY
         env:
           WHEEL: ${{ steps.find-wheel.outputs.wheel }}
+
+      # -------------------------------------------------------------------
+      # Windows only: load every bundled ggml-*.dll with the
+      # LoadLibraryW(path, NULL, 0) semantics ggml_backend_load() uses.
+      # Catches a plugin whose bundled siblings (ggml-base.dll,
+      # vulkan-1-<hash>.dll) cannot be resolved; `inferna info` exits 0 even
+      # when a backend DLL fails to load. Needs no GPU. Ported from cyllama.
+      # -------------------------------------------------------------------
+      # The wheel excludes the CUDA runtime (WHEEL_REPAIR_WIN_EXCLUDES in
+      # scripts/manage.py), so ggml-cuda.dll cannot link without it.
+      - name: Install CUDA 12.4 runtime (Windows)
+        if: steps.check.outputs.skip != 'true' && matrix.backend == 'cuda-windows'
+        shell: bash
+        run: |
+          REDIST=https://developer.download.nvidia.com/compute/cuda/redist
+          CUDA="$(cygpath -u "$RUNNER_TEMP")/cuda"
+          WCUDA="$(cygpath -w "$CUDA")"  # 7z is a native exe
+          mkdir -p "$CUDA"
+          fetch() {  # url sha256 dest
+            curl -fsSL --retry 3 --retry-all-errors -o "$3" "$1"
+            echo "$2  $3" | sha256sum -c -
+          }
+          fetch "$REDIST/cuda_cudart/windows-x86_64/cuda_cudart-windows-x86_64-12.4.127-archive.zip" \
+            6a1c32e68ee1a95ca17334691ff9ad1ffe7f352c24a083d55e4c96b8063b2bcb "$RUNNER_TEMP/cudart.zip"
+          fetch "$REDIST/libcublas/windows-x86_64/libcublas-windows-x86_64-12.4.5.8-archive.zip" \
+            698140f12da055a3709eee2e022fcfe7bc8edf31f30115e3f7a5c877a9491de5 "$RUNNER_TEMP/cublas.zip"
+          # nvcuda.dll ships only in the driver package (551.78 is the CUDA 12.4.1 driver).
+          # nvcuda64.dll imports system DLLs only, so it loads on a GPU-less runner.
+          fetch https://us.download.nvidia.com/tesla/551.78/551.78-data-center-tesla-desktop-winserver-2022-dch-international.exe \
+            4b635030749ecefcef34c4f39d7638be8aa4c853b4052e80029a383abf2a7132 "$RUNNER_TEMP/driver.exe"
+          7z x -y -o"$WCUDA" "$RUNNER_TEMP/cudart.zip" > /dev/null
+          7z x -y -o"$WCUDA" "$RUNNER_TEMP/cublas.zip" > /dev/null
+          7z e -y -o"$WCUDA\\driver" "$RUNNER_TEMP/driver.exe" nvcuda64.dll -r > /dev/null
+          # System32 is where the driver installs nvcuda.dll, and it is on every
+          # DLL search path, including ctypes' restricted one in the link test.
+          cp "$CUDA/driver/nvcuda64.dll" /c/Windows/System32/nvcuda.dll
+          cp "$CUDA"/*-archive/bin/{cudart64_12,cublas64_12,cublasLt64_12}.dll /c/Windows/System32/
+
+      - name: Smoke test - DLL link (Windows)
+        if: steps.check.outputs.skip != 'true' && runner.os == 'Windows'
+        shell: bash
+        run: |
+          source smoke-venv/Scripts/activate
+          python -c "
+          import ctypes, glob, os, site, sys
+          loaded, failed = [], []
+          for sp in site.getsitepackages():
+              for libs in glob.glob(os.path.join(sp, 'inferna*.libs')):
+                  for dll in sorted(glob.glob(os.path.join(libs, 'ggml-*.dll'))):
+                      try:
+                          ctypes.WinDLL(dll)
+                      except OSError as e:
+                          failed.append((dll, str(e)))
+                      else:
+                          loaded.append(dll)
+                          print(f'OK   {dll}')
+          for d, e in failed:
+              print(f'FAIL {d}: {e}', file=sys.stderr)
+          # Static builds bundle no ggml-*.dll; on a dynamic build, zero
+          # means the glob no longer matches the wheel layout.
+          if not loaded:
+              print('::warning::no ggml-*.dll found under inferna*.libs')
+          if failed:
+              sys.exit(1)
+          "

@@ -8,7 +8,7 @@ Inferna runs local text, speech, and image models from Python. It wraps three C+
 
 - **[stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)** - image and video generation
 
-The bindings use [nanobind](https://github.com/wjakob/nanobind). The package has no required Python dependencies.
+The bindings use [nanobind](https://github.com/wjakob/nanobind) and build as one extension, `inferna._native`. Generation, transcription and embedding run in C++ without the GIL, and the package supports free-threaded CPython 3.13t and 3.14t. It has no required Python dependencies.
 
 Agents, RAG, framework integrations, and the Python and embedded servers are in [cyllama](https://github.com/shakfu/cyllama).
 
@@ -16,16 +16,18 @@ Agents, RAG, framework integrations, and the Python and embedded servers are in 
 
 ## Relation to cyllama
 
-Inferna is a nanobind rewrite of [cyllama](https://github.com/shakfu/cyllama), a [Cython](https://cython.org/) wrapper of the same `.cpp` stack. Both projects are maintained. They pin the same upstream revisions, share their build scaffolding, and publish the same wheel format (see [Python version and wheels](#python-version-and-wheels)).
+Inferna started as a nanobind rewrite of [cyllama](https://github.com/shakfu/cyllama), a [Cython](https://cython.org/) wrapper of the same `.cpp` stack. Both projects are maintained. They pin the same upstream revisions and share their build scaffolding. Both publish `cp312-abi3` wheels.
 
-They differ in:
+After `1.0.0a0`, inferna became the lean binding and cyllama stays the batteries-included one. Rationale: [docs/dev/inferna-restructured.md](docs/dev/inferna-restructured.md).
 
 | | inferna | cyllama |
 |---|---|---|
 | **Binding layer** | nanobind | Cython |
+| **High-level layer** | C++ (`inferna.core`) with a thin Python API | Python |
+| **Agents, RAG, servers, integrations** | removed; use cyllama | included |
 | **Release lineage** | `0.1.0` corresponds to cyllama `0.2.14` | -- |
 | **macOS Intel** | not supported | `cyllama`, `cyllama-vulkan` |
-| **Windows GPU variants** | CI can build them; not released | `cyllama-cuda12`, `cyllama-vulkan` |
+| **Windows GPU variants** | GitHub release only | `cyllama-cuda12`, `cyllama-vulkan` |
 
 Inferna publishes fewer wheels than cyllama, and a release may not include every variant. Check [PyPI](https://pypi.org/project/inferna/#files) for the files in a given release.
 
@@ -33,9 +35,17 @@ Inferna publishes fewer wheels than cyllama, and a release may not include every
 
 - High-level API -- `complete()`, `chat()`, and the `LLM` class
 
-- Streaming -- token-by-token output with callbacks
+- Native core -- `inferna.core` runs generation, sampling, chat templating, embedding and transcription in C++ without the GIL
 
-- Batch processing -- multiple prompts in parallel
+- Free-threading -- `cp313t` and `cp314t` wheels; one model shared by sessions on several threads
+
+- Zero-copy arrays -- logits, embeddings and images return `memoryview`s that numpy and torch read without a copy
+
+- Typed -- generated `.pyi` stubs for the extension, checked in CI
+
+- Streaming -- token-by-token output with callbacks, iterators, or asyncio
+
+- Batch processing -- multiple prompts in one decode, one sampler per sequence
 
 - GPU acceleration -- Metal (macOS), CUDA (NVIDIA), ROCm (AMD), Vulkan (cross-platform), SYCL (Intel)
 
@@ -86,7 +96,9 @@ print(build_config.backend())                 # full per-backend config dict
 
 ### Python version and wheels
 
-Inferna publishes only **abi3** wheels, built against the CPython stable ABI. Each wheel is tagged `cp312-abi3-<platform>` and imports on Python 3.12, 3.13, 3.14, and later. One wheel per platform replaces one per Python version.
+For the standard (GIL) interpreter, inferna publishes only **abi3** wheels, built against the CPython stable ABI. Each wheel is tagged `cp312-abi3-<platform>` and imports on Python 3.12, 3.13, 3.14, and later. One wheel per platform replaces one per Python version.
+
+Free-threaded interpreters cannot load abi3 wheels. Release builds also produce `cp313t` and `cp314t` wheels for the CPU/Metal build and for CUDA on Linux. Other GPU backends get free-threaded wheels after `tests/ft` passes on their hardware ([docs/dev/ft-gpu.md](docs/dev/ft-gpu.md)).
 
 Python 3.10 and 3.11 are not supported. cyllama moved to the same format in `0.3.0`; its `0.2.18` release is the last with per-version wheels for 3.10-3.14.
 
@@ -151,6 +163,16 @@ print(response)
 
 ## Usage
 
+The package has three layers:
+
+| Module | Contents |
+|---|---|
+| `inferna` | `LLM`, `complete()`, `chat()`, batching, memory estimation |
+| `inferna.core` | `Model`, `Session`, `Embedder`, `Transcriber` in C++ |
+| `inferna.llama.llama_cpp`, `inferna.whisper`, `inferna.sd` | low-level bindings to `llama.h`, `whisper.h`, `stable-diffusion.h` |
+
+All three use the one extension `inferna._native`. Import the public modules, not `_native`.
+
 ### High-level API
 
 ```python
@@ -178,6 +200,35 @@ response2 = llm("Question 2")
 for chunk in complete("Tell me a story", model_path="model.gguf", stream=True):
     print(chunk, end="", flush=True)
 ```
+
+### Native core
+
+`inferna.core` holds the C++ layer under `LLM`. A `Model` is immutable after load, and any number of `Session`s on any threads can share it. A `Session` owns one context and its KV cache. One caller at a time may use it; a second concurrent call raises `RuntimeError`.
+
+```python
+from inferna import core
+
+model = core.Model("model.gguf")
+session = core.Session(model, n_ctx=4096)
+
+# The generation loop runs without the GIL; on_token takes it per piece.
+r = session.generate("Hello", max_tokens=64, on_token=print)
+print(r.text, r.finish_reason)  # finish_reason: stop, length or cancelled
+
+# Iterator form. Closing the stream cancels generation.
+with session.stream("Tell me a story", max_tokens=200) as pieces:
+    for piece in pieces:
+        print(piece, end="", flush=True)
+
+# Several prompts in one decode, one sampler per sequence.
+batch = core.Session(model, n_ctx=4096, n_seq_max=4)
+results = batch.generate_batch(["2+2?", "3+3?"], max_tokens=16)
+
+# Chat templates render with llama.cpp's own engine.
+prompt = model.apply_chat_template([{"role": "user", "content": "Hi"}])
+```
+
+`AsyncSession` wraps a `Session` for asyncio. `Session.cancel()` stops generation from another thread. Sampling settings go in `core.SamplerOptions`. See [Threading](docs/threading.md).
 
 ### Performance
 
@@ -220,6 +271,22 @@ draft = cache.draft(input_tokens, n_draft=16)
 ```
 
 ### Speech recognition
+
+`core.Transcriber` transcribes in one call without the GIL:
+
+```python
+from inferna import core
+
+samples = load_audio_as_16khz_float32("audio.wav")  # any 1-D float32 buffer
+
+r = core.Transcriber("models/ggml-base.en.bin").transcribe(samples, language="en")
+for seg in r.segments:
+    print(f"[{seg.start:.2f}s - {seg.end:.2f}s] {seg.text}")
+```
+
+It also accepts `on_segment=` for streaming, `offset=` and `duration=` in seconds, and `cancel()` from another thread.
+
+The low-level binding:
 
 ```python
 from inferna.whisper import WhisperContext, WhisperFullParams
@@ -312,7 +379,7 @@ info = embedder.cache_info()
 print(f"Hits: {info.hits}, Misses: {info.misses}")
 ```
 
-See [Embedder](docs/embedder.md).
+`Embedder` runs on `core.Embedder`, which embeds several texts in one decode and pools in C++. See [Embedder](docs/embedder.md).
 
 ### Utilities
 
@@ -390,7 +457,7 @@ Split modes:
 
 ### Prebuilt wheels on PyPI
 
-All wheels are `cp312-abi3`.
+The wheels below are `cp312-abi3`.
 
 | Package | Backend | Platform | Arch | Linking |
 |---|---|---|---|---|
@@ -402,7 +469,13 @@ All wheels are `cp312-abi3`.
 | `inferna-sycl` | SYCL (oneAPI 2025.3) | Linux | x86_64 | dynamic |
 | `inferna-vulkan` | Vulkan | Linux | x86_64 | dynamic |
 
-macOS Intel is not supported. Windows GPU variants are not released; build them from source. Planned platforms are tracked in [TODO.md](TODO.md).
+The GitHub release for each tag also carries:
+
+- CUDA 12.4 and Vulkan wheels for Windows x86_64, dynamically linked. They are not on PyPI.
+
+- Free-threaded `cp313t` and `cp314t` wheels for CPU (Linux, Windows), Metal (macOS arm64), and CUDA 12.4 (Linux).
+
+macOS Intel is not supported. Planned platforms are tracked in [TODO.md](TODO.md).
 
 ### Source builds
 
@@ -458,6 +531,14 @@ make build-opencl
 # Multiple backends
 GGML_CUDA=1 GGML_VULKAN=1 make build
 
+# Leave out a module; importing it then raises ImportError naming the flag
+WITH_WHISPER=0 make build
+WITH_STABLEDIFFUSION=0 make build
+
+# Type stubs for inferna._native
+make stubs            # regenerate from the installed build
+make check-stubs      # fail if the checked-in stubs differ
+
 # Clean
 make clean            # build artifacts + dynamic libs
 make reset            # also thirdparty/ and .venv
@@ -492,6 +573,7 @@ Run the suite:
 
 ```sh
 make test
+make test-ft          # on free-threaded CPython 3.14t
 ```
 
 The `tests/` directory doubles as a set of usage examples.
@@ -505,6 +587,8 @@ Full documentation: [shakfu.github.io/inferna](https://shakfu.github.io/inferna/
 - **[CLI Cheatsheet](docs/cli-cheatsheet.md)** - every CLI command
 
 - **[API Reference](docs/api_reference.md)**
+
+- **[Threading](docs/threading.md)** - what to share across threads
 
 - **[Cookbook](docs/cookbook.md)** - recipes and patterns
 

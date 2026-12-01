@@ -182,7 +182,7 @@ The `chat()` function automatically applies the model's built-in chat template (
 
 ### Chat Templates
 
-inferna uses llama.cpp's built-in chat template system. Templates are read from model metadata and applied automatically.
+inferna renders chat templates with llama.cpp's `common` library, the renderer `llama-server` uses. The template is read from GGUF metadata. Jinja templates run on llama.cpp's Jinja engine. If one fails, inferna falls back to llama.cpp's built-in format for it. A model without a template gets plain `Role: content` lines.
 
 ```python
 from inferna import LLM
@@ -199,8 +199,8 @@ messages = [
 ]
 prompt = apply_chat_template(messages, "models/llama.gguf")
 print(prompt)
-# Output (Llama 3 format):
-# <|begin_of_text|><|start_header_id|>system<|end_header_id|>
+# Output (Llama 3 format; tokenization adds the BOS token):
+# <|start_header_id|>system<|end_header_id|>
 #
 # You are helpful.<|eot_id|><|start_header_id|>user<|end_header_id|>
 #
@@ -228,7 +228,13 @@ with LLM("models/llama.gguf") as llm:
     print(response)
 ```
 
-Supported templates include: llama2, llama3, llama4, chatml, mistral-v1/v3/v7, phi3, phi4, deepseek, deepseek2, deepseek3, gemma, falcon3, command-r, vicuna, zephyr, and many more. See the [llama.cpp wiki](https://github.com/ggerganov/llama.cpp/wiki/Templates-supported-by-llama_chat_apply_template) for the full list.
+`enable_thinking` defaults to `True`, as in `llama-server`. Templates with a thinking mode (Qwen3, for example) then emit reasoning. Pass `enable_thinking=False` to `LLM.chat()`, `chat()`, `AsyncLLM.chat()`, `chat_async()` or `apply_chat_template()` to turn it off:
+
+```python
+response = chat(messages, model_path="models/qwen3.gguf", enable_thinking=False)
+```
+
+Built-in template names include: llama2, llama3, llama4, chatml, mistral-v1/v3/v7, phi3, phi4, deepseek, deepseek2, deepseek3, gemma, falcon3, command-r, vicuna, zephyr, and many more. See the [llama.cpp wiki](https://github.com/ggerganov/llama.cpp/wiki/Templates-supported-by-llama_chat_apply_template) for the full list.
 
 ### LLM Class
 
@@ -266,7 +272,7 @@ print(response)  # Just works!
 
 # But also provides structured data
 print(f"Text: {response.text}")
-print(f"Finish reason: {response.finish_reason}")
+print(f"Finish reason: {response.finish_reason}")  # "stop", "length" or "cancelled"
 
 # Access generation statistics
 if response.stats:
@@ -279,6 +285,8 @@ import json
 data = response.to_dict()
 json_str = response.to_json(indent=2)
 ```
+
+`finish_reason` is `"stop"` at an end-of-generation token or stop sequence, `"length"` at `max_tokens` or a full context, and `"cancelled"` after `llm.cancel()`. See [Cancelling](cancelling.md).
 
 The `Response` class implements string-like behavior, so existing code continues to work:
 
@@ -391,12 +399,77 @@ config = GenerationConfig(
 )
 ```
 
-### Speculative Decoding
+### Structured Output
 
-2-3x speedup with compatible models:
+`response_format` constrains generation with a grammar and parses the result onto `Response.parsed`:
 
 ```python
-from inferna import (
+from inferna import LLM
+
+llm = LLM("models/llama.gguf")
+schema = {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}
+r = llm("Name a planet as JSON:", response_format={"type": "json_schema", "schema": schema})
+print(r.parsed)  # dict, or None if max_tokens cut the JSON off
+```
+
+`response_format` also accepts `{"type": "json_object"}` or a pydantic `BaseModel` subclass.
+
+### Log Probabilities
+
+```python
+r = llm("The capital of France is", logprobs=True, top_logprobs=3)
+for lp in r.logprobs:
+    print(lp.token, lp.logprob, [(t.token, t.logprob) for t in lp.top_logprobs])
+```
+
+`logprobs` is not supported with `stream=True`.
+
+### LoRA Adapters
+
+```python
+adapter = llm.load_lora("models/adapter.gguf", scale=1.0)  # returns core.LoraAdapter
+print(llm("Hello"))
+llm.unload_lora(adapter)  # or llm.clear_loras()
+```
+
+`llm.close()` drops the applied adapters. `reset_context()` keeps them.
+
+### Tokenization
+
+`LLM.model` is a `core.Model`:
+
+```python
+tokens = llm.model.tokenize("Hello world", add_special=True)
+text = llm.model.detokenize(tokens)
+print(llm.model.n_vocab, llm.model.n_ctx_train)
+```
+
+### Core API
+
+`inferna.core` is the C++ layer under `LLM`: `Model`, `Session`, `TokenStream`, `AsyncSession`, `Embedder`, `Transcriber` and `SamplerOptions`. `Session.generate` runs the whole generation loop without the GIL. One `Model` can serve several `Session`s on separate threads; see [Threading](threading.md).
+
+```python
+from inferna import core
+
+model = core.Model("models/llama.gguf")
+session = core.Session(model, n_ctx=4096)
+
+opts = core.SamplerOptions()
+opts.temperature = 0.7
+r = session.generate("Hello", opts, max_tokens=64)
+print(r.text, r.finish_reason, r.n_cached)
+
+with session.stream("Tell me a story", opts, max_tokens=200) as ts:
+    for piece in ts:
+        print(piece, end="", flush=True)
+```
+
+### Speculative Decoding
+
+Speculative decoding drafts tokens with a small model and verifies them with the target model:
+
+```python
+from inferna.llama.llama_cpp import (
     LlamaModel, LlamaContext, LlamaModelParams, LlamaContextParams,
     Speculative, SpeculativeParams
 )
@@ -428,27 +501,22 @@ Estimate GPU memory requirements:
 ```python
 from inferna import estimate_gpu_layers, estimate_memory_usage
 
-# Estimate optimal GPU layers
+# Layers that fit in 8 GB of VRAM
 estimate = estimate_gpu_layers(
     model_path="models/llama.gguf",
-    available_vram_mb=8000,
-    n_ctx=2048
+    gpu_memory_mb=8000,
+    ctx_size=2048
 )
 
-print(f"Recommended GPU layers: {estimate.n_gpu_layers}")
-print(f"Est. GPU memory: {estimate.gpu_memory_mb:.0f} MB")
-print(f"Est. CPU memory: {estimate.cpu_memory_mb:.0f} MB")
+print(f"Recommended GPU layers: {estimate.layers}")
+print(f"Est. VRAM: {estimate.vram / 1024**2:.0f} MB (KV: {estimate.vram_kv / 1024**2:.0f} MB)")
 
-# Detailed memory analysis
-memory_info = estimate_memory_usage(
-    model_path="models/llama.gguf",
-    n_ctx=2048,
-    n_batch=512
-)
+# Size estimates by precision, without a GPU limit
+info = estimate_memory_usage("models/llama.gguf", ctx_size=2048, batch_size=512)
 
-print(f"Model size: {memory_info.model_size_mb:.0f} MB")
-print(f"KV cache: {memory_info.kv_cache_mb:.0f} MB")
-print(f"Total: {memory_info.total_mb:.0f} MB")
+print(f"Model size (q8_0): {info['model_size_mb']['q8_0']} MB")
+print(f"KV cache (f16): {info['kv_cache_mb']['f16']} MB")
+print(f"Graph: {info['graph_mb']} MB")
 ```
 
 ## How LLM Generation Works
@@ -593,9 +661,11 @@ python -c "import inferna; print(inferna.__file__)"
 
 See the `tests/examples/` directory for complete working examples:
 
-- `generate_example.py` - Basic generation
+- `json_schema_example.py` - JSON-schema-constrained output
 
 - `speculative_example.py` - Speculative decoding
+
+- `multimodal_example.py` - Image input with mtmd
 
 ## Next Steps
 

@@ -1,158 +1,148 @@
 # Threading and concurrency in inferna
 
-> **The rule:** Always use one context per thread. Do not share the same context across threads. > > Applies to every `LLM`, `WhisperContext`, `SDContext`, and `Embedder` instance. inferna enforces this at runtime for all four — sharing one across threads raises a clear `RuntimeError` instead of silently corrupting state.
+> **The rule:** use one context per thread. Do not share a context across threads.
+>
+> A context is any object that owns a llama.cpp, whisper.cpp or stable-diffusion.cpp context: `LLM`, `core.Session`, `core.Embedder`, `core.Transcriber`, `Embedder`, `WhisperContext`, `SDContext`, and the low-level objects listed below. A concurrent call into one raises `RuntimeError`. Model weights (`core.Model`, `LlamaModel`) are safe to share.
 
-This page is for users writing multi-threaded or async code with inferna. It covers:
+This page covers:
 
-- What's safe to share between threads and what isn't
+- What is safe to share between threads
+- Patterns that work, with examples
+- Patterns that raise, and how to fix them
+- Async use (`AsyncLLM`, `core.AsyncSession`, `asyncio.to_thread`)
+- Free-threaded Python
 
-- Patterns that work, with copy-pasteable examples
+The design rationale is in [`docs/dev/runtime-guard.md`](dev/runtime-guard.md).
 
-- Patterns to avoid, and the error you'll see if you trip them
+## What is safe to share
 
-- Async-specific guidance (`AsyncLLM`, `asyncio.to_thread`)
-
-- Where to look if you want the design rationale (spoiler: [`docs/dev/runtime-guard.md`](dev/runtime-guard.md))
-
-## What's safe to share
-
-| Type | Safe to share across threads? | Notes |
+| Type | Share across threads? | Notes |
 |---|---|---|
-| `LLM` | **No** — one per thread | Holds a `llama_context` (KV cache, sampler, batch buffers) which is single-owner. Concurrent calls raise `RuntimeError`. |
-| `WhisperContext` | **No** — one per thread | Same situation. Upstream documents the rule explicitly in `whisper.h`. |
-| `SDContext` | **No** — one per thread | Same situation. The inferna runtime guard is your only safety net here. |
-| `Embedder` | **No** — one per thread | Holds a `LlamaContext` internally. Concurrent calls raise `RuntimeError`. Same guard pattern as `LLM`. |
-| `AsyncLLM` | One instance per LLM, **shared across coroutines is fine** | Wraps an `LLM` plus an internal `asyncio.Lock` that serializes concurrent `await llm(...)` calls cleanly. |
-| `GenerationConfig` | **Yes** | Plain dataclass of generation parameters. No mutable state worth racing on. |
-| `LlamaModel` | Yes for read-only metadata, no for inference | The model weights themselves are immutable after load, so reading model metadata (vocab size, n_params, chat template) is safe. The `LlamaContext` derived from it is the dangerous part. |
-| `Embedder` cache | Yes (internal lock) | The `Embedder`'s LRU cache uses an internal lock for its own bookkeeping. The Embedder *as a whole* still isn't safe to share because of the underlying context. |
+| `core.Model` | **Yes** | Immutable after load. Any number of `Session`s and `Embedder`s on any threads may use one `Model`. |
+| `core.Session` | **No**, one per thread | Owns one context and its KV cache. A concurrent call raises `RuntimeError`. `cancel()` is safe from any thread. |
+| `core.Embedder`, `core.Transcriber` | **No**, one per thread | Same guard as `Session`. `Transcriber.cancel()` is safe from any thread. |
+| `LLM` | **No**, one per thread | Holds a `core.Session`. A concurrent call raises `RuntimeError`. `cancel()` is safe from any thread. |
+| `Embedder` | **No**, one per thread | Holds a `core.Embedder`. Its busy lock also covers its LRU cache. |
+| `WhisperContext`, `SDContext` | **No**, one per thread | Concurrent calls raise `RuntimeError`. `SDContext.cancel()` is safe from any thread. |
+| `AsyncLLM` | One per `LLM`; share across coroutines | Wraps an `LLM` and an `asyncio.Lock`. Concurrent `await llm(...)` calls run one after another. |
+| `core.AsyncSession` | One per `Session` | A concurrent call raises "in use". It does not queue. |
+| `GenerationConfig`, `SamplerOptions` | **Yes** if not mutated | Plain parameter objects. |
+| `LlamaModel` | **Yes** | Contexts created from one `LlamaModel` may decode in parallel on separate threads. |
 
-The short version: **anything that wraps a llama.cpp / whisper.cpp / sd.cpp context is one-per-thread**. Pure dataclasses and metadata accessors are fine to share.
+The low-level llama bindings also raise `RuntimeError` on concurrent use:
+
+- `LlamaContext`
+- `LlamaSampler`
+- `LlamaBatch`, `LlamaBatchExt`
+- the `Mtmd*` objects
+- sd's `Upscaler`
+
+The guard also covers re-entry from a callback, such as a custom sampler's `apply()` calling back into the same object.
 
 ## What raises and how to fix it
 
-When two threads try to use the same `LLM` (or `WhisperContext` / `SDContext`) concurrently, the second one raises:
+When two threads use the same `LLM` at once, the second raises:
 
 ```text
 RuntimeError: LLM is currently being used by another thread. llama.cpp
-contexts are not thread-safe — create one LLM per thread instead of
+contexts are not thread-safe -- create one LLM per thread instead of
 sharing a single instance across threads.
 ```
 
-The fix is always the same: **create one instance per thread or per worker, don't share**. Below are the three most common ways this error shows up and the corresponding fix.
+The fix is one context per thread. Three common causes follow.
 
 ### Mistake: module-global LLM shared across handlers
 
 ```python
-# ❌ Don't do this
+# Wrong: workers race on one LLM
 from inferna import LLM
 
-llm = LLM("model.gguf")  # module global
+llm = LLM("model.gguf")
 
 @app.route("/generate")
 def handler(request):
-    return llm(request.text)  # multiple workers race here
+    return llm(request.text).text
 ```
 
-If your web framework runs handlers in a thread pool (Flask, Django sync mode, FastAPI sync routes), two simultaneous requests will both try to use the same `llm` and the second will raise.
+Flask, Django sync views and FastAPI sync routes run handlers in a thread pool. Two simultaneous requests make the second raise.
 
-**Fix:** one LLM per worker. The simplest version is a `threading.local()`:
-
-```python
-# ✅ One LLM per worker thread
-import threading
-from inferna import LLM
-
-_local = threading.local()
-MODEL_PATH = "model.gguf"
-
-def get_llm() -> LLM:
-    if not hasattr(_local, "llm"):
-        _local.llm = LLM(MODEL_PATH)
-    return _local.llm
-
-@app.route("/generate")
-def handler(request):
-    return get_llm()(request.text)
-```
-
-Each worker thread gets its own `LLM` lazily on first request. Memory cost: one model context per worker. If that's too expensive, switch to `AsyncLLM` (next section) which shares one context behind a serialization lock.
+**Fix:** share one `core.Model` and give each worker thread its own `core.Session`. See [Pattern 1](#pattern-1-shared-coremodel-one-coresession-per-thread).
 
 ### Mistake: ThreadPoolExecutor with one shared LLM
 
 ```python
-# ❌ Don't do this
+# Wrong: the second worker raises
 from concurrent.futures import ThreadPoolExecutor
 from inferna import LLM
 
 llm = LLM("model.gguf")
-
 with ThreadPoolExecutor(max_workers=4) as ex:
-    results = list(ex.map(llm, prompts))  # racing, second worker raises
+    results = list(ex.map(llm, prompts))
 ```
 
-**Fix:** one LLM per worker (matching `max_workers`):
+**Fix:** one `Session` per worker, as in Pattern 1.
+
+### Mistake: streaming and non-streaming on the same LLM
 
 ```python
-# ✅ One LLM per worker
-from concurrent.futures import ThreadPoolExecutor
-from inferna import LLM
-from inferna.utils.platform import resolve_n_threads
-
-MAX_WORKERS = 4
-# Split the physical cores between the workers (see Pattern 1).
-threads = resolve_n_threads(share=MAX_WORKERS)
-llms = [LLM("model.gguf", n_threads=threads, n_threads_batch=threads) for _ in range(MAX_WORKERS)]
-
-def worker(args):
-    idx, prompt = args
-    return llms[idx % MAX_WORKERS](prompt)
-
-with ThreadPoolExecutor(max_workers=MAX_WORKERS) as ex:
-    results = list(ex.map(worker, enumerate(prompts)))
-```
-
-Or use `threading.local()` as in the previous example.
-
-### Mistake: streaming + non-streaming on the same LLM concurrently
-
-```python
-# ❌ Don't do this
+# Wrong: the second call raises while the stream is open
 llm = LLM("model.gguf")
 
-# Thread A starts a stream
 def consume_stream():
     for chunk in llm("tell a long story", stream=True):
-        time.sleep(0.1)  # slow consumer
+        time.sleep(0.1)
         print(chunk, end="")
 
 threading.Thread(target=consume_stream).start()
-
-# Thread B tries to call the same LLM while the stream is in flight
 result = llm("quick question")  # raises
 ```
 
-The streaming `__call__` holds the busy lock until the generator is exhausted, closed, or garbage-collected. Any concurrent call into the same `LLM` while the stream is alive will raise. This is **correct** behaviour — the underlying `llama_context` is mid-decode and concurrent native calls would corrupt KV cache state.
+An `LLM` stream holds the `LLM` until it is exhausted, closed, or garbage-collected. Any other call raises meanwhile. The context is mid-decode, so this is the intended behaviour.
 
-**Fix:** use two separate `LLM` instances if you genuinely need to interleave streaming and non-streaming inference. In practice this is rare; most production setups stream the answer to one user at a time per worker.
+**Fix:** use a second `Session` (or `LLM`) for the second caller.
 
 ## Patterns that work
 
-### Pattern 1: one LLM per worker (recommended for most production)
+### Pattern 1: shared `core.Model`, one `core.Session` per thread
 
-This is the canonical pattern for sync web servers, batch jobs, and worker pools. See the `threading.local()` example above. Tradeoff: linear memory in worker count, but no lock contention.
-
-On CPU, the workers still share cores and memory bandwidth. Each `LLM` defaults to all physical cores, so N workers decoding at once run N times too many threads. Give each `n_threads=resolve_n_threads(share=N)`, as above. On a 16-core machine, two contexts with 16 threads each decoded 28% slower in total than two with 8.
-
-### Pattern 2: `AsyncLLM` (recommended for async servers)
-
-`AsyncLLM` wraps a single `LLM` plus an internal `asyncio.Lock`. Multiple coroutines can `await llm(...)` concurrently — they're serialized by the lock, not raised:
+Load the weights once. Each thread creates its own `Session`. `Session.generate` runs without the GIL, so sessions decode in parallel.
 
 ```python
-# ✅ Async server with one shared LLM behind AsyncLLM
-import asyncio
-from inferna import AsyncLLM
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from inferna import core
+from inferna.utils.platform import resolve_n_threads
+
+MAX_WORKERS = 4
+model = core.Model("model.gguf")
+threads = resolve_n_threads(share=MAX_WORKERS)
+_local = threading.local()
+
+def get_session() -> core.Session:
+    if not hasattr(_local, "session"):
+        _local.session = core.Session(model, n_ctx=4096, n_threads=threads, n_threads_batch=threads)
+    return _local.session
+
+def worker(prompt: str) -> str:
+    return get_session().generate(prompt, max_tokens=128).text
+
+with ThreadPoolExecutor(max_workers=MAX_WORKERS) as ex:
+    results = list(ex.map(worker, prompts))
+```
+
+Memory cost: one copy of the weights, plus one KV cache per thread.
+
+On CPU, sessions share cores and memory bandwidth. Each defaults to all physical cores, so N sessions decoding at once run N times too many threads. Pass `n_threads=resolve_n_threads(share=N)`. On a 16-core machine, two contexts with 16 threads each decoded 28% slower in total than two with 8.
+
+To keep the `LLM` API, create one `LLM` per thread with `threading.local()` instead. Each `LLM` loads its own copy of the weights.
+
+### Pattern 2: `AsyncLLM` for async servers
+
+`AsyncLLM` wraps one `LLM` and an `asyncio.Lock`. Concurrent `await llm(...)` calls run one after another; they do not raise.
+
+```python
 from fastapi import FastAPI
+from inferna import AsyncLLM
 
 app = FastAPI()
 llm = AsyncLLM("model.gguf")
@@ -160,53 +150,44 @@ llm = AsyncLLM("model.gguf")
 @app.get("/generate")
 async def generate(prompt: str):
     response = await llm(prompt)
-    return {"text": str(response)}
+    return {"text": response.text}
 
 @app.on_event("shutdown")
 async def shutdown():
     await llm.close()
 ```
 
-Key properties:
+- One `LLM` serves all request coroutines.
+- Throughput equals one `LLM`. For parallel requests, use several `AsyncLLM` instances.
+- Generation runs in the default executor, so the event loop stays responsive.
+- Cancelling the awaiting task cancels generation.
 
-- One LLM, shared across all request coroutines.
+`core.AsyncSession` wraps a `core.Session` the same way, without the lock. A second concurrent call raises "in use". Use one `AsyncSession` per concurrent request, all on one `core.Model`.
 
-- Concurrent `await llm(...)` calls **serialize** (run one after the other), they don't raise. The internal `asyncio.Lock` is what makes this safe.
-
-- Total throughput is single-LLM throughput. If you need real parallelism, run multiple `AsyncLLM` instances (one per worker process, or one per GPU).
-
-- Inference still runs on a thread pool internally (via `asyncio.to_thread`), so the event loop stays responsive.
-
-### Pattern 3: `asyncio.to_thread` with sequential ownership transfer
-
-If you have a synchronous LLM and want to call it from an async function without blocking the event loop, `asyncio.to_thread` is the right tool:
+### Pattern 3: `asyncio.to_thread` with sequential hand-off
 
 ```python
-# ✅ Sync LLM, used from async via asyncio.to_thread
 import asyncio
 from inferna import LLM
 
-llm = LLM("model.gguf")  # created on the main asyncio thread
+llm = LLM("model.gguf")
 
 async def handler():
-    # The actual call runs on a worker thread, but only one at a time.
     return await asyncio.to_thread(llm, "hello")
 ```
 
-The LLM was created on the main asyncio thread but the actual call runs on a worker. **This works** even though it crosses thread boundaries — there's no concurrent access, just sequential ownership transfer. The runtime guard catches contention, not thread identity.
+The call runs on a worker thread that did not create the `LLM`. This works. The guard detects concurrent use, not thread identity.
 
-**Caveat:** if you call this from multiple coroutines simultaneously, they will race — `asyncio.to_thread` does not serialize them. Either wrap with your own `asyncio.Lock`, or just use `AsyncLLM` which does this for you.
+**Caveat:** `asyncio.to_thread` does not serialize calls. Two coroutines calling at once race, and the second raises. Wrap the call in an `asyncio.Lock`, or use `AsyncLLM`.
 
 ### Pattern 4: process-level parallelism
 
-For CPU-bound or GPU-bound parallelism beyond what one process can deliver, use `multiprocessing` or a process pool. Each process gets its own LLM:
+Each process loads its own model:
 
 ```python
-# ✅ Process pool, one LLM per worker process
 from multiprocessing import Pool
 from inferna import LLM
 
-# Each worker process loads its own LLM in initializer.
 _llm = None
 
 def init():
@@ -214,27 +195,30 @@ def init():
     _llm = LLM("model.gguf")
 
 def worker(prompt):
-    return str(_llm(prompt))
+    return _llm(prompt).text
 
 if __name__ == "__main__":
     with Pool(processes=4, initializer=init) as p:
         results = p.map(worker, prompts)
 ```
 
-Tradeoffs vs. thread-per-LLM: higher memory (each process has its own copy of model weights — can be mitigated with `mmap`), higher startup cost, but bypasses the GIL entirely and isolates crashes.
+Trade-offs against Pattern 1:
+
+- Each process holds its own weights. `mmap` shares the file pages on CPU.
+- Startup is slower.
+- A crash in one process does not take down the others.
 
 ## Free-threaded Python
 
-inferna ships `cp313t` and `cp314t` CPU wheels. Importing it keeps the GIL disabled. The rule above is unchanged. The low-level `LlamaContext`, `LlamaSampler` and `LlamaBatch` raise `RuntimeError` on concurrent use, as `LLM` does. Separate contexts on one `LlamaModel` run in parallel without the GIL. GPU backends are not yet verified without the GIL and ship GIL-only wheels.
+inferna ships `cp313t` and `cp314t` wheels for CPU and CUDA. The extension declares `Py_MOD_GIL_NOT_USED`, so importing inferna keeps the GIL disabled.
 
-## Backend-specific caveats
+- The one-context-per-thread rule is unchanged.
+- Python code in different threads also runs in parallel. Pattern 1 then scales without GIL contention between token callbacks.
+- Other GPU backends ship GIL-only wheels. A backend gets free-threaded wheels after `tests/ft` passes on its hardware. The record is in [`docs/dev/ft-gpu.md`](dev/ft-gpu.md).
 
-Per the upstream llama.cpp maintainers (see [`docs/dev/runtime-guard.md`](dev/runtime-guard.md) for the citations), thread safety across *separate* contexts varies by backend:
+## Backend caveats
 
-- **CPU, Metal, CUDA**: thread-safe across separate contexts. The "one LLM per worker" pattern works as expected.
+Thread safety across *separate* contexts varies by backend, per the llama.cpp maintainers. Citations are in [`docs/dev/runtime-guard.md`](dev/runtime-guard.md).
 
-- **Vulkan, SYCL, HIP, OpenCL**: "probably not" thread-safe even across separate contexts, per the upstream maintainers. If you're running multiple LLMs in parallel on these backends, you may need additional process-level isolation. The inferna runtime guard prevents the most common mistake (sharing one context) but doesn't help with the rarer mistake (multiple contexts on a backend that can't handle them).
-
-## Want the rationale?
-
-This page is "what to do." For "why we did it this way" — the design analysis, the alternatives we rejected (strict thread-id matching, blocking lock / serialize, per-thread context pool, docs-only, fix-upstream), the upstream issue references that establish the contract, and the implementation details — see [`docs/dev/runtime-guard.md`](dev/runtime-guard.md).
+- **CPU, Metal, CUDA**: safe across separate contexts.
+- **Vulkan, SYCL, HIP, OpenCL**: "probably not" safe, even across separate contexts. Use process-level isolation (Pattern 4) for parallel inference. The runtime guard catches a shared context. It does not catch separate contexts on a backend that cannot run them in parallel.

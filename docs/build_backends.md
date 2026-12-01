@@ -15,8 +15,10 @@ make build
 **Using manage.py:**
 
 ```bash
-python3 scripts/manage.py build --llama-cpp
+python3 scripts/manage.py build --all
 ```
+
+`--all` builds llama.cpp, whisper.cpp and stable-diffusion.cpp. The extension links all three unless `WITH_WHISPER=0` or `WITH_STABLEDIFFUSION=0` is set. `--llama-cpp` alone builds only llama.cpp, so set both flags to `0` with it.
 
 ### Build with Specific Backend
 
@@ -50,25 +52,25 @@ make build-opencl-dynamic
 
 ```bash
 # CUDA (NVIDIA GPUs)
-python3 scripts/manage.py build --llama-cpp --cuda
+python3 scripts/manage.py build --all --cuda
 
 # Vulkan (Cross-platform GPU)
-python3 scripts/manage.py build --llama-cpp --vulkan
+python3 scripts/manage.py build --all --vulkan
 
 # CPU-only (no GPU)
-python3 scripts/manage.py build --llama-cpp --cpu-only
+python3 scripts/manage.py build --all --cpu-only
 
 # SYCL (Intel GPUs)
-python3 scripts/manage.py build --llama-cpp --sycl
+python3 scripts/manage.py build --all --sycl
 
 # HIP/ROCm (AMD GPUs)
-python3 scripts/manage.py build --llama-cpp --hip
+python3 scripts/manage.py build --all --hip
 
 # Multiple backends (CUDA + Vulkan)
-python3 scripts/manage.py build --llama-cpp --cuda --vulkan
+python3 scripts/manage.py build --all --cuda --vulkan
 
 # Metal on macOS (default, or explicit)
-python3 scripts/manage.py build --llama-cpp --metal
+python3 scripts/manage.py build --all --metal
 ```
 
 ## Environment Variable Control
@@ -98,11 +100,11 @@ make build
 # Environment variables work the same way
 export GGML_CUDA=1
 export GGML_VULKAN=1
-python3 scripts/manage.py build --llama-cpp
+python3 scripts/manage.py build --all
 
 # Or combine with command-line flags (flags override env vars)
 export GGML_METAL=1
-python3 scripts/manage.py build --llama-cpp --cuda  # Enables both Metal and CUDA
+python3 scripts/manage.py build --all --cuda  # Enables both Metal and CUDA
 ```
 
 ### Available Backend Flags
@@ -198,7 +200,7 @@ make build
 
 - macOS 11.0+ (Big Sur or later)
 
-- Apple Silicon (M1/M2/M3) or Intel Mac with AMD GPU
+- Apple Silicon (M1 or later). Intel Macs are not supported.
 
 - Xcode Command Line Tools
 
@@ -298,18 +300,15 @@ ls -lh thirdparty/llama.cpp/lib/
 
 ### Querying at Runtime
 
-The build generates `src/inferna/_internal/backend.py` with the enabled backends and their configuration. You can inspect this at runtime:
+The build writes `src/inferna/build_config.json` with the enabled backends and their options. `inferna info` reports the enabled backends. From Python:
 
 ```python
-from inferna._internal import backend
+from inferna._internal import build_config
 
-print(backend.cuda)    # True if built with CUDA
-print(backend.metal)   # True if built with Metal
-print(backend.vulkan)  # True if built with Vulkan
-
-# Backend-specific options (None if not set)
-print(backend.cuda_architectures)   # e.g. "89" or None
-print(_backend.blas_vendor)          # e.g. "OpenBLAS" or None
+print(build_config.backend_enabled("cuda"))   # True if built with CUDA
+print(build_config.backend_enabled("metal"))  # True if built with Metal
+print(build_config.backend()["cuda"])         # {"enabled": ..., "architectures": ..., ...}
+build_config.dump()                           # print the whole config
 ```
 
 This is also used internally for platform-specific setup such as Windows CUDA DLL discovery (see [Troubleshooting](troubleshooting.md#cuda-dlls-not-found-windows)).
@@ -396,21 +395,6 @@ make build-cuda-dynamic   # dynamic
 
 The `build-*` targets automatically run `clean` as a prerequisite, so switching backends is safe without manual cleanup.
 
-## Performance Comparison
-
-Approximate relative performance (inference speed):
-
-| Backend | Relative Speed | Notes |
-|---------|----------------|-------|
-| CPU only | 1x (baseline) | Good for small models |
-| Metal (M1/M2/M3) | 5-15x | Best on Apple Silicon |
-| CUDA (RTX 4090) | 10-30x | Best on NVIDIA GPUs |
-| Vulkan | 5-20x | Good cross-platform option |
-| SYCL (Arc A770) | 3-8x | Intel GPUs |
-| HIP/ROCm | 8-25x | AMD GPUs |
-
-*Performance varies greatly based on model size, quantization, and hardware.*
-
 ## Recommended Backends by Platform
 
 | Platform | Recommended Backend | Alternative |
@@ -428,7 +412,7 @@ Inferna has a two-stage build process:
 
 1. **Dependency build** (`scripts/manage.py`): Builds llama.cpp, whisper.cpp, stable-diffusion.cpp as static libraries
 
-2. **Extension build** (`CMakeLists.txt`): Builds nanobind extension modules with scikit-build-core, linking against the static libraries
+2. **Extension build** (`CMakeLists.txt`): Builds one nanobind extension, `inferna._native`, with scikit-build-core
 
 ### Customizing Dependency Build
 
@@ -436,7 +420,7 @@ Use `scripts/manage.py` with environment variables or flags:
 
 ```bash
 # Example: Build llama.cpp with CUDA for specific architectures
-CMAKE_CUDA_ARCHITECTURES="86-real;89-real" python3 scripts/manage.py build --llama-cpp --cuda
+CMAKE_CUDA_ARCHITECTURES="86-real;89-real" python3 scripts/manage.py build --all --cuda
 ```
 
 ### Customizing Extension Build
@@ -446,7 +430,15 @@ For the nanobind extension build, pass CMake args via scikit-build-core:
 ```bash
 # Pass CMake args during wheel build
 CMAKE_ARGS="-DGGML_METAL=ON" uv build --wheel
+
+# Leave out whisper or sd
+WITH_WHISPER=0 WITH_STABLEDIFFUSION=0 uv build --wheel
+
+# Stable-ABI (cp312-abi3) wheel
+make wheel-abi3
 ```
+
+Free-threaded GPU wheels exist for CUDA only. Other backends need `tests/ft` to pass on their hardware first. See [docs/dev/ft-gpu.md](dev/ft-gpu.md).
 
 ## References
 

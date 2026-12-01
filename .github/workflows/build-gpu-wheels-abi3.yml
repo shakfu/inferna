@@ -12,11 +12,12 @@ name: build-gpu-wheels-abi3
 #                                        the GitHub release for that tag
 #   workflow_dispatch against a tag   -> same, with per-backend opt-out;
 #                                        republishes an existing release
+#                                        (dynamic link_mode only)
 #   workflow_dispatch against a branch -> build only
 #
-# A tag push builds all six backends, Windows included: those wheels are
-# not on PyPI, so the GitHub release is where they ship. The dispatch
-# defaults stay as they were, for cheap one-off builds.
+# Every backend builds by default, Windows included: those wheels are
+# not on PyPI, so the GitHub release is where they ship. Untick a
+# backend on dispatch to skip it.
 #
 # The CPU/Metal wheels attach to the same release from
 # build-cibw-abi3.yml. Both use softprops/action-gh-release, which creates
@@ -63,12 +64,12 @@ on:
       vulkan_windows:
         description: 'Build Vulkan wheels (Windows x86_64) -- not published to PyPI'
         required: false
-        default: false
+        default: true
         type: boolean
       cuda_windows:
         description: 'Build CUDA wheels (Windows x86_64) -- not published to PyPI'
         required: false
-        default: false
+        default: true
         type: boolean
 
 concurrency:
@@ -76,78 +77,117 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Backend opt-out sits on each caller's `if`, not the reusable
+  # workflow's `enabled` input: a caller whose inner job skips reports
+  # success, which would make smoke_test look for a wheel never built.
+  verify_tag:
+    name: Verify release tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+
+      - if: github.ref_type == 'tag'
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version=$(python3 -c "
+          import re
+          text = open('pyproject.toml').read()
+          print(re.search(r'^version\s*=\s*\"([^\"]+)\"', text, re.M).group(1))
+          ")
+          if [ "$TAG" != "$version" ]; then
+            echo "::error::tag $TAG does not match pyproject.toml version $version"
+            exit 1
+          fi
+          echo "tag $TAG matches pyproject.toml"
+
   cuda:
+    needs: verify_tag
+    if: github.event_name != 'workflow_dispatch' || inputs.cuda_linux
     uses: ./.github/workflows/_gpu-build-cuda.yml
     with:
       wheel_kind: abi3
       cibw_version: "3.4.1"
       cibw_build: "cp312-*"
       link_mode: ${{ inputs.link_mode || 'dynamic' }}
-      enabled: ${{ github.event_name != 'workflow_dispatch' || inputs.cuda_linux }}
+      enabled: true
       extra_cibw_env: 'SKBUILD_CMAKE_DEFINE="INFERNA_ABI3=ON" SKBUILD_WHEEL_PY_API=cp312'
 
   rocm:
+    needs: verify_tag
+    if: github.event_name != 'workflow_dispatch' || inputs.rocm_linux
     uses: ./.github/workflows/_gpu-build-rocm.yml
     with:
       wheel_kind: abi3
       cibw_version: "3.4.1"
       cibw_build: "cp312-*"
       link_mode: ${{ inputs.link_mode || 'dynamic' }}
-      enabled: ${{ github.event_name != 'workflow_dispatch' || inputs.rocm_linux }}
+      enabled: true
       extra_cibw_env: 'SKBUILD_CMAKE_DEFINE="INFERNA_ABI3=ON" SKBUILD_WHEEL_PY_API=cp312'
 
   sycl:
+    needs: verify_tag
+    if: github.event_name != 'workflow_dispatch' || inputs.sycl_linux
     uses: ./.github/workflows/_gpu-build-sycl.yml
     with:
       wheel_kind: abi3
       cibw_version: "3.4.1"
       cibw_build: "cp312-*"
       link_mode: ${{ inputs.link_mode || 'dynamic' }}
-      enabled: ${{ github.event_name != 'workflow_dispatch' || inputs.sycl_linux }}
+      enabled: true
       extra_cibw_env: 'SKBUILD_CMAKE_DEFINE="INFERNA_ABI3=ON" SKBUILD_WHEEL_PY_API=cp312'
 
   vulkan_linux:
+    needs: verify_tag
+    if: github.event_name != 'workflow_dispatch' || inputs.vulkan_linux
     uses: ./.github/workflows/_gpu-build-vulkan-linux.yml
     with:
       wheel_kind: abi3
       cibw_version: "3.4.1"
       cibw_build: "cp312-*"
       link_mode: ${{ inputs.link_mode || 'dynamic' }}
-      enabled: ${{ github.event_name != 'workflow_dispatch' || inputs.vulkan_linux }}
+      enabled: true
       extra_cibw_env: 'SKBUILD_CMAKE_DEFINE="INFERNA_ABI3=ON" SKBUILD_WHEEL_PY_API=cp312'
 
   vulkan_windows:
+    needs: verify_tag
+    if: github.event_name != 'workflow_dispatch' || inputs.vulkan_windows
     uses: ./.github/workflows/_gpu-build-vulkan-windows.yml
     with:
       wheel_kind: abi3
       cibw_version: "3.4.1"
       cibw_build: "cp312-*"
       link_mode: ${{ inputs.link_mode || 'dynamic' }}
-      enabled: ${{ github.event_name != 'workflow_dispatch' || inputs.vulkan_windows }}
+      enabled: true
       extra_cibw_env: 'SKBUILD_CMAKE_DEFINE="INFERNA_ABI3=ON" SKBUILD_WHEEL_PY_API=cp312'
 
   cuda_windows:
+    needs: verify_tag
+    if: github.event_name != 'workflow_dispatch' || inputs.cuda_windows
     uses: ./.github/workflows/_gpu-build-cuda-windows.yml
     with:
       wheel_kind: abi3
       cibw_version: "3.4.1"
       cibw_build: "cp312-*"
       link_mode: ${{ inputs.link_mode || 'dynamic' }}
-      enabled: ${{ github.event_name != 'workflow_dispatch' || inputs.cuda_windows }}
+      enabled: true
       extra_cibw_env: 'SKBUILD_CMAKE_DEFINE="INFERNA_ABI3=ON" SKBUILD_WHEEL_PY_API=cp312'
 
-  # smoke:
-  #   needs: [cuda, rocm, sycl, vulkan_linux, vulkan_windows, cuda_windows]
-  #   if: always() && !cancelled()
-  #   uses: ./.github/workflows/_gpu-smoke.yml
-  #   with:
-  #     wheel_kind: abi3
-  #     cuda_linux: ${{ inputs.cuda_linux }}
-  #     rocm_linux: ${{ inputs.rocm_linux }}
-  #     sycl_linux: ${{ inputs.sycl_linux }}
-  #     vulkan_linux: ${{ inputs.vulkan_linux }}
-  #     cuda_windows: ${{ inputs.cuda_windows }}
-  #     vulkan_windows: ${{ inputs.vulkan_windows }}
+  smoke_test:
+    needs: [cuda, rocm, sycl, vulkan_linux, vulkan_windows, cuda_windows]
+    if: always() && !cancelled() && (needs.cuda.result == 'success' || needs.rocm.result == 'success' || needs.sycl.result == 'success' || needs.vulkan_linux.result == 'success' || needs.vulkan_windows.result == 'success' || needs.cuda_windows.result == 'success')
+    uses: ./.github/workflows/_gpu-smoke.yml
+    with:
+      wheel_kind: abi3
+      cuda_linux: ${{ needs.cuda.result == 'success' }}
+      rocm_linux: ${{ needs.rocm.result == 'success' }}
+      sycl_linux: ${{ needs.sycl.result == 'success' }}
+      vulkan_linux: ${{ needs.vulkan_linux.result == 'success' }}
+      cuda_windows: ${{ needs.cuda_windows.result == 'success' }}
+      vulkan_windows: ${{ needs.vulkan_windows.result == 'success' }}
 
   collect:
     needs: [cuda, rocm, sycl, vulkan_linux, vulkan_windows, cuda_windows]
@@ -161,25 +201,43 @@ jobs:
           pattern: wheels-abi3-*
 
       - name: Collect into single directory
+        shell: bash
         run: |
+          set -euo pipefail
           mkdir -p dist
           find artifacts -name "*.whl" -exec cp {} dist/ \;
+          shopt -s nullglob
+          wheels=(dist/*.whl)
+          # The job runs under always(), so without this an all-builds-failed
+          # run would still report success and publish an empty release.
+          if [ ${#wheels[@]} -eq 0 ]; then
+            echo "::error::no wheels were built"
+            exit 1
+          fi
           echo "=== Collected abi3 wheels ==="
-          ls -lh dist/ || true
+          ls -lh dist/
 
       - uses: actions/upload-artifact@v7
         with:
           name: inferna-gpu-abi3-wheels-all
           path: dist/*.whl
-          if-no-files-found: ignore
+          if-no-files-found: error
 
   publish:
     name: Publish to GitHub Release
-    # Deliberately not gated on every backend leg succeeding: the
-    # release is a prerelease, so attaching the backends that did build
-    # and re-running the ones that failed is the normal path.
-    needs: [collect]
-    if: always() && !cancelled() && github.ref_type == 'tag'
+    # Not gated on every build leg: a failed backend is absent from the
+    # prerelease and can be re-run. A failed smoke test blocks the whole
+    # release, since collect cannot drop one backend's wheels. Static
+    # wheels share the dynamic wheels' filenames, so only dynamic builds
+    # publish; `--clobber` would otherwise replace the release assets.
+    needs: [verify_tag, collect, smoke_test]
+    if: >-
+      github.ref_type == 'tag'
+      && (inputs.link_mode || 'dynamic') == 'dynamic'
+      && !cancelled()
+      && needs.verify_tag.result == 'success'
+      && needs.collect.result == 'success'
+      && needs.smoke_test.result != 'failure'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -197,17 +255,6 @@ jobs:
 
       - name: List wheels
         run: ls -lh dist/
-
-      - name: Warn if the tag disagrees with pyproject
-        # Not a gate -- the tag names the release, pyproject only names
-        # the wheel files. Worth an annotation when they diverge.
-        run: |
-          version=$(python3 -c "
-          import re
-          text = open('pyproject.toml').read()
-          print(re.search(r'^version\s*=\s*\"([^\"]+)\"', text, re.M).group(1))
-          ")
-          [ "$TAG" = "$version" ] || echo "::warning::tag $TAG does not match pyproject version $version"
 
       - name: Extract release notes from CHANGELOG
         id: notes

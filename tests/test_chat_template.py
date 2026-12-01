@@ -116,6 +116,35 @@ def test_chat_template_kwargs():
     assert m.apply_chat_template([{"role": "user", "content": "Hi"}], enable_thinking=False) == off
 
 
+THINK_SRC = "{% if enable_thinking %}on{% else %}off{% endif %}"
+
+
+def test_enable_thinking_reaches_template(llama):
+    msgs = [{"role": "user", "content": "Hi"}]
+    assert apply_template(llama, msgs, template=THINK_SRC) == "on"
+    assert apply_template(llama, msgs, template=THINK_SRC, enable_thinking=False) == "off"
+
+
+def test_api_apply_chat_template_enable_thinking(model_path):
+    from inferna.api import apply_chat_template
+
+    msgs = [{"role": "user", "content": "Hi"}]
+    assert apply_chat_template(msgs, model_path, template=THINK_SRC, enable_thinking=False) == "off"
+
+
+def test_chat_and_chat_async_forward_enable_thinking(monkeypatch):
+    import asyncio
+
+    import inferna.api as api
+
+    seen = []
+    monkeypatch.setattr(api, "apply_chat_template", lambda *a, **kw: seen.append(kw["enable_thinking"]) or "p")
+    monkeypatch.setattr(api, "complete", lambda *a, **kw: "r")
+    api.chat([{"role": "user", "content": "Hi"}], "m.gguf", enable_thinking=False)
+    asyncio.run(api.chat_async([{"role": "user", "content": "Hi"}], "m.gguf", enable_thinking=False))
+    assert seen == [False, False]
+
+
 def test_gemma4_template():
     """llama.cpp's legacy heuristic does not know Gemma 4's <|turn> markers."""
     prompt = apply_template(_load(GEMMA4), MSGS)

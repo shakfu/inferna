@@ -15,14 +15,17 @@ app: Python Application {
 }
 
 # ---- High-Level API ----
-highlevel: High-Level API {
+highlevel: "High-Level API (inferna)" {
   style.fill: "#e8f5e9"
   style.stroke: "#388e3c"
 
-  api: "api.py\ncomplete() / chat() / LLM" {
+  api: "api.py\nLLM / complete() / chat()" {
     style.font-size: 13
   }
   batching: "batching.py\nbatch_generate()" {
+    style.font-size: 13
+  }
+  embedder: "embedder.py\nEmbedder" {
     style.font-size: 13
   }
   memory: "memory.py\nGPU memory estimation" {
@@ -30,27 +33,46 @@ highlevel: High-Level API {
   }
 }
 
-# ---- Cython Binding Layer ----
-cython: Cython Bindings {
+# ---- Python Facades ----
+facades: Python Facades {
+  style.fill: "#fff8e1"
+  style.stroke: "#f9a825"
+
+  core_py: "inferna.core\nModel / Session / Embedder / Transcriber" {
+    style.font-size: 13
+  }
+  llama_py: "inferna.llama.llama_cpp" {
+    style.font-size: 13
+  }
+  whisper_py: "inferna.whisper" {
+    style.font-size: 13
+  }
+  sd_py: "inferna.sd" {
+    style.font-size: 13
+  }
+}
+
+# ---- nanobind Extension ----
+native: "inferna._native (nanobind, src/inferna/_native/)" {
   style.fill: "#f3e5f5"
   style.stroke: "#7b1fa2"
 
-  llama_pyx: "llama_cpp.pyx\n+ speculative.pxi\n+ tts_helpers.pxi" {
+  core: "core\nC++ generate / embed / transcribe" {
     style.font-size: 13
   }
-  whisper_pyx: "whisper_cpp.pyx" {
+  llama: "llama\n+ mtmd, TTS, enums" {
     style.font-size: 13
   }
-  sd_pyx: "stable_diffusion.pyx" {
+  whisper: "whisper\n(WITH_WHISPER)" {
     style.font-size: 13
   }
-  mtmd: "mtmd.pxi\nMultimodal (LLAVA)" {
+  sd: "sd\n(WITH_STABLEDIFFUSION)" {
     style.font-size: 13
   }
 }
 
 # ---- C/C++ Libraries ----
-cpp: "C/C++ Inference Engines" {
+cpp: "C/C++ Inference Engines (one ggml)" {
   style.fill: "#ffebee"
   style.stroke: "#c62828"
 
@@ -79,6 +101,12 @@ hw: Hardware Backends {
   vulkan: Vulkan {
     style.font-size: 13
   }
+  hip: HIP {
+    style.font-size: 13
+  }
+  sycl: SYCL {
+    style.font-size: 13
+  }
   cpu: CPU {
     style.font-size: 13
   }
@@ -86,12 +114,21 @@ hw: Hardware Backends {
 
 # ---- Connections ----
 app -> highlevel
+app -> facades
 
-highlevel -> cython
+highlevel.api -> facades.core_py
+highlevel.batching -> facades.core_py
+highlevel.embedder -> facades.core_py
 
-cython.llama_pyx -> cpp.llama_cpp
-cython.whisper_pyx -> cpp.whisper_cpp
-cython.sd_pyx -> cpp.sd_cpp
-cython.mtmd -> cpp.llama_cpp
+facades.core_py -> native.core
+facades.llama_py -> native.llama
+facades.whisper_py -> native.whisper
+facades.sd_py -> native.sd
+
+native.core -> cpp.llama_cpp
+native.core -> cpp.whisper_cpp
+native.llama -> cpp.llama_cpp
+native.whisper -> cpp.whisper_cpp
+native.sd -> cpp.sd_cpp
 
 cpp -> hw

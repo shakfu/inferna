@@ -52,6 +52,8 @@ nav:
     - Advanced Build Options: build_options.md
     - Context Caching: context_caching.md
     - Embeddings: embedder.md
+    - Cancelling Generation: cancelling.md
+    - Threading: threading.md
     - Server Usage: server_usage_examples.md
   - Whisper.cpp:
     - Whisper Integration: whisper.md
@@ -59,4 +61,10 @@ nav:
     - Stable Diffusion Integration: stable_diffusion.md
   - Reference:
     - API Reference: api_reference.md
+    - CLI Cheatsheet: cli-cheatsheet.md
     - Troubleshooting: troubleshooting.md
+  - Developer:
+    - Restructure Plan: dev/inferna-restructured.md
+    - Free-threaded GPU Wheels: dev/ft-gpu.md
+    - Runtime Guards: dev/runtime-guard.md
+    - nanobind Migration: dev/nanobind.md

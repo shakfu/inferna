@@ -328,7 +328,6 @@ class LlamaCLI:
         )
         parser.add_argument("--no-cnv", action="store_true", help="disable conversation mode")
         parser.add_argument("--single-turn", action="store_true", help="disable conversation mode for a single turn")
-        parser.add_argument("--use-jinja", action="store_true", help="use Jinja2 template engine for chat templates")
 
         # Other parameters
         parser.add_argument("--embedding", action="store_true", help="run in embedding mode")

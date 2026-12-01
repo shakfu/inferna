@@ -8,6 +8,7 @@ name: build-gpu-wheels-ft
 # Triggers:
 #   push of a bare-semver tag -> build, then attach to that tag's release
 #   workflow_dispatch          -> build; publish only when run against a tag
+#                                 with link_mode dynamic
 
 permissions:
   contents: read
@@ -32,7 +33,33 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Same gate as build-gpu-wheels-abi3.yml.
+  verify_tag:
+    name: Verify release tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+
+      - if: github.ref_type == 'tag'
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version=$(python3 -c "
+          import re
+          text = open('pyproject.toml').read()
+          print(re.search(r'^version\s*=\s*\"([^\"]+)\"', text, re.M).group(1))
+          ")
+          if [ "$TAG" != "$version" ]; then
+            echo "::error::tag $TAG does not match pyproject.toml version $version"
+            exit 1
+          fi
+          echo "tag $TAG matches pyproject.toml"
+
   cuda:
+    needs: verify_tag
     uses: ./.github/workflows/_gpu-build-cuda.yml
     with:
       wheel_kind: ft
@@ -44,7 +71,9 @@ jobs:
   publish:
     name: Publish to GitHub Release
     needs: [cuda]
-    if: github.ref_type == 'tag'
+    # Static wheels share the dynamic wheels' filenames; `--clobber` would
+    # replace the release assets.
+    if: github.ref_type == 'tag' && (inputs.link_mode || 'dynamic') == 'dynamic'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

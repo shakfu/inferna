@@ -6,9 +6,9 @@ This guide covers advanced build configuration for inferna. For basic backend se
 
 Inferna uses a two-phase build:
 
-1. **Phase 1 -- Build dependencies**: `scripts/manage.py build --deps-only` clones and builds llama.cpp (and optionally whisper.cpp, stable-diffusion.cpp), producing static libraries in `thirdparty/`.
+1. **Phase 1 -- Build dependencies**: `scripts/manage.py build --all --deps-only` clones and builds llama.cpp, whisper.cpp and stable-diffusion.cpp. It writes static libraries (shared with `--dynamic`) to `thirdparty/`.
 
-2. **Phase 2 -- Build inferna**: `uv pip install .` (or `uv sync`) runs scikit-build-core, which links the pre-built libraries into nanobind extension modules.
+2. **Phase 2 -- Build inferna**: `uv sync` (or `uv pip install .`) runs scikit-build-core. It links the libraries into one nanobind extension, `inferna._native`.
 
 Most options in this guide affect Phase 1. Backend flags (`GGML_CUDA`, etc.) affect both phases.
 
@@ -28,33 +28,13 @@ make build-vulkan-dynamic   # Vulkan, shared libs
 python3 scripts/manage.py build --all --dynamic
 ```
 
-In dynamic mode, the build downloads pre-built release archives from the llama.cpp GitHub releases when available. If no pre-built asset exists for your platform/backend combination, it falls back to building from source with `BUILD_SHARED_LIBS=ON`.
+Dynamic mode always builds llama.cpp from source with `BUILD_SHARED_LIBS=ON`. stable-diffusion.cpp shares llama.cpp's ggml and needs `GGML_MAX_NAME=160`. Upstream release binaries use 64.
 
 Wheel builds also have dynamic variants:
 
 ```bash
 make wheel-cuda           # Static wheel (self-contained)
 make wheel-cuda-dynamic   # Dynamic wheel (shared libs bundled)
-```
-
-### Pre-built Dynamic Releases
-
-| Platform | Backend | Available? |
-|----------|---------|------------|
-| macOS arm64 | Metal | Yes |
-| macOS x86_64 | Metal | Yes |
-| Linux x86_64 | CPU | Yes |
-| Linux x86_64 | Vulkan | Yes |
-| Linux x86_64 | CUDA | No (builds from source) |
-| Linux x86_64 | HIP/ROCm | No (builds from source) |
-| Windows x64 | CPU | Yes |
-| Windows x64 | CUDA | Yes (CUDA 12.4 by default) |
-
-For Windows CUDA, the downloaded asset defaults to CUDA 12.4. To target a different version (if llama.cpp publishes a matching release):
-
-```powershell
-$env:LLAMACPP_CUDA_RELEASE = "13.1"
-python scripts/manage.py build --all --dynamic --cuda
 ```
 
 ## CUDA Options
@@ -67,14 +47,18 @@ Control which GPU architectures to compile for:
 # Target specific architectures (SASS -- native code, fastest but arch-specific)
 CMAKE_CUDA_ARCHITECTURES="86-real;89-real" GGML_CUDA=1 make build
 
-# Target PTX only (JIT-compiled at runtime, portable but slower first load)
-CMAKE_CUDA_ARCHITECTURES="75" GGML_CUDA=1 make build
+# Portable: SASS for Turing, PTX for Ampere and newer (the release wheel setting)
+CMAKE_CUDA_ARCHITECTURES="75-real;80-virtual" GGML_CUDA=1 make build
 
 # Let llama.cpp auto-detect your GPU (default when GGML_NATIVE is ON)
 GGML_CUDA=1 make build
 ```
 
-The `-real` suffix produces SASS (native GPU code) for that architecture only. Without `-real`, PTX (portable intermediate code) is generated, which the CUDA driver JIT-compiles to your GPU on first use.
+The suffix selects the code CMake emits for each architecture:
+
+- `86-real`: SASS (native GPU code) only.
+- `80-virtual`: PTX only. The driver JIT-compiles it on first use, for that architecture or newer.
+- `75` (no suffix): both SASS and PTX.
 
 Common compute capabilities:
 
@@ -210,7 +194,7 @@ On Windows, CUDA-linked extensions depend on toolkit DLLs (e.g. `cublas64_13.dll
 
 3. Standard install location (`C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\`)
 
-This is a no-op on non-Windows platforms or non-CUDA builds, controlled by the build-time `_internal/backend.py` config.
+This is a no-op on non-Windows platforms and non-CUDA builds. The check reads `build_config.json`, which `manage.py` writes at build time (`src/inferna/utils/platform.py`).
 
 ## Complete Environment Variable Reference
 
@@ -226,6 +210,17 @@ This is a no-op on non-Windows platforms or non-CUDA builds, controlled by the b
 | `GGML_OPENCL` | `0` | OpenCL backend |
 | `GGML_BLAS` | `0` | BLAS backend (CPU matrix ops) |
 
+### Module and Linking Selection
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `WITH_WHISPER` | `1` | Build the `whisper` submodule; `0` leaves it out |
+| `WITH_STABLEDIFFUSION` | `1` | Build the `sd` submodule; `0` leaves it out |
+| `WITH_DYLIB` | `0` | Link shared libraries (set by the `*-dynamic` targets) |
+| `INFERNA_ABI3` | `OFF` | CMake option: build against the stable ABI (`make wheel-abi3`) |
+
+CMake rejects `SD_USE_VENDORED_GGML`. See [Stable Diffusion ggml selection](build_backends.md#stable-diffusion-ggml-selection).
+
 ### Build Configuration
 
 | Variable | Default | Description |
@@ -236,7 +231,10 @@ This is a no-op on non-Windows platforms or non-CUDA builds, controlled by the b
 | `CMAKE_CUDA_ARCHITECTURES` | (auto) | CUDA compute capabilities, e.g. `"75;86"` |
 | `CMAKE_CUDA_COMPILER` | (auto) | Path to `nvcc` |
 | `CMAKE_HIP_ARCHITECTURES` | (auto) | HIP GPU targets, e.g. `"gfx90a;gfx1100"` |
-| `LLAMACPP_CUDA_RELEASE` | `12.4` | CUDA version for `--dynamic` pre-built downloads (Windows) |
+| `GGML_CPU_ALL_VARIANTS` | `0` | Build ggml-cpu for several x86 ISAs, chosen at runtime (needs `--dynamic`) |
+| `LLAMACPP_VERSION` | `scripts/versions.toml` | Override the llama.cpp tag |
+| `WHISPERCPP_VERSION` | `scripts/versions.toml` | Override the whisper.cpp tag |
+| `SDCPP_VERSION` | `scripts/versions.toml` | Override the stable-diffusion.cpp tag |
 
 ### CUDA Tuning (compile-time)
 
@@ -252,6 +250,12 @@ This is a no-op on non-Windows platforms or non-CUDA builds, controlled by the b
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `GGML_HIP_ROCWMMA_FATTN` | `OFF` | Enable rocWMMA flash attention |
+
+## Upstream Pins and Hardening
+
+- `scripts/versions.toml` pins each upstream tag and the commit it must resolve to.
+- `manage.py` fails when a tag resolves to another commit. `python3 scripts/manage.py check_vendor` runs the same check.
+- Linux extensions build with `-fstack-protector-strong`, `_FORTIFY_SOURCE=2` and full RELRO.
 
 ## See Also
 

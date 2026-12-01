@@ -20,6 +20,23 @@ The whisper module provides Python bindings to whisper.cpp, enabling:
 
 ## Quick Start
 
+### One-call Transcription
+
+`core.Transcriber` runs the whole transcription in C++ without the GIL. It returns timestamps in seconds.
+
+```python
+from inferna import core
+
+with core.Transcriber("models/ggml-base.en.bin") as tr:
+    r = tr.transcribe(samples, language="en")
+
+print(r.text)
+for seg in r.segments:
+    print(f"[{seg.start:.2f}s - {seg.end:.2f}s] {seg.text}")
+```
+
+See [core.Transcriber](#coretranscriber) for all options. The sections below use the lower-level `WhisperContext`.
+
 ### Basic Transcription
 
 ```python
@@ -76,6 +93,63 @@ ctx.full(samples, params)
 
 ## API Reference
 
+### core.Transcriber
+
+```python
+from inferna import core
+
+tr = core.Transcriber(path, use_gpu=True, flash_attn=True, gpu_device=0)
+r = tr.transcribe(audio, language="en", offset=2.0, duration=3.0)
+tr.close()
+```
+
+`audio` is any 1-D float32 buffer of 16 kHz mono samples. `transcribe()` releases the GIL for the whole run.
+
+`transcribe()` keyword arguments:
+
+| Argument | Default | Description |
+|----------|---------|-------------|
+| `language` | `"en"` | Language code; `"auto"` detects it |
+| `translate` | `False` | Translate to English |
+| `n_threads` | `-1` | Thread count |
+| `beam_size` | `0` | Values above 1 select beam search |
+| `best_of` | `5` | Greedy candidates |
+| `temperature` | `0.0` | Sampling temperature |
+| `fallback` | `True` | Retry at higher temperature on failure |
+| `prompt` | `None` | Initial prompt |
+| `no_timestamps` | `False` | Skip timestamp tokens |
+| `token_timestamps` | `False` | Fill `Segment.tokens` |
+| `max_len` | `0` | Maximum segment length in characters; 0 = no limit |
+| `split_on_word` | `False` | Split segments on words when `max_len` is set |
+| `offset` | `0.0` | Start, in seconds |
+| `duration` | `None` | Length, in seconds; `None` = to the end |
+| `no_speech_threshold` | `0.6` | No-speech probability threshold |
+| `suppress_nst` | `False` | Suppress non-speech tokens |
+| `on_segment` | `None` | Called with each `Segment` as it is decoded |
+
+`offset` and `duration` cut the audio before decoding. `WhisperFullParams.duration_ms` does not: it still decodes the whole first 30 s window.
+
+An exception raised in `on_segment` stops the run and is re-raised.
+
+Result types (`inferna.core`):
+
+| Type | Fields |
+|------|--------|
+| `Transcription` | `segments`, `language`, `cancelled`, `text` (joined segment text) |
+| `Segment` | `start`, `end` (seconds), `text`, `no_speech_prob`, `speaker_turn_next`, `tokens` |
+
+`Segment.tokens` holds `(token_id, text, p, start, end)` per text token when `token_timestamps=True`.
+
+Other members:
+
+| Member | Description |
+|--------|-------------|
+| `cancel()` | Stop a running `transcribe()` from another thread; the result has `cancelled=True` |
+| `is_multilingual` | Model supports more than English |
+| `close()`, `is_valid` | Free the model; open flag |
+
+One caller at a time: a concurrent `transcribe()` raises `RuntimeError`. A build with `WITH_WHISPER=0` raises `ImportError` on construction.
+
 ### Constants
 
 ```python
@@ -120,6 +194,7 @@ ctx = WhisperContext("models/ggml-base.bin", params)
 | `full_get_token_id(i, j)` | Get ID of token j in segment i |
 | `full_get_token_p(i, j)` | Get probability of token j in segment i |
 | `full_get_token_t0(i, j)`, `full_get_token_t1(i, j)` | Token times (centiseconds, VAD-mapped); needs `token_timestamps` |
+| `full_get_segment_no_speech_prob(i)` | No-speech probability of segment i |
 | `full_get_segment_speaker_turn_next(i)` | Next segment is a speaker turn; needs `tdrz_enable` |
 | `full_n_vad_segments()` | VAD speech segments in the last `full()`; 0 without VAD |
 | `full_get_vad_segment_t0(i)`, `full_get_vad_segment_t1(i)` | VAD segment bounds (centiseconds) |
@@ -172,8 +247,10 @@ One state runs one `full()` at a time; a second concurrent call raises `RuntimeE
 | `n_len()` | Mel length in 10 ms frames |
 | `encode(offset=0, n_threads=1)` | Run the encoder from mel frame `offset` |
 | `decode(tokens, n_past=0, n_threads=1)` | Decode `tokens` after `n_past` cached tokens |
-| `get_logits()` | Logits of the last token of the last `decode()`, shape `(model_n_vocab(),)` |
-| `lang_auto_detect(offset_ms=0, n_threads=1)` | `(lang_id, probs)`; needs a multilingual model |
+| `get_logits()` | Logits of the last token of the last `decode()`, a float32 `memoryview` of length `model_n_vocab()` |
+| `lang_auto_detect(offset_ms=0, n_threads=1)` | `(lang_id, probs)`; `probs` is a float32 `memoryview` indexed by language id; needs a multilingual model |
+
+Array returns are float32 `memoryview`s. They index like lists and need no numpy. Pass one to `numpy.asarray()` for a zero-copy array.
 
 Greedy decoding without timestamps:
 
@@ -243,7 +320,7 @@ params.translate = False  # Translate to English
 
 # Timing
 params.offset_ms = 0      # Start offset in milliseconds
-params.duration_ms = 0    # Duration (0 = full audio)
+params.duration_ms = 0    # Duration (0 = full audio); still decodes the whole first 30 s window
 
 # Output control
 params.no_timestamps = False
@@ -287,9 +364,9 @@ vad.segments_from_samples(samples)   # [(29.0, 221.0), (330.0, 377.0), ...] in c
 | Method | Description |
 |--------|-------------|
 | `WhisperVadContext(model_path, params=None)` | Load a VAD model; `params` is a `WhisperVadContextParams` (`n_threads`, `use_gpu`, `gpu_device`) |
-| `detect_speech(samples, reset=True)` | Speech probability per window; `reset=False` keeps the LSTM state for streaming |
+| `detect_speech(samples, reset=True)` | Compute the speech probability per window; returns `None`. `reset=False` keeps the LSTM state for streaming |
 | `reset_state()` | Clear the LSTM state between utterances |
-| `probs()` | Probabilities from the last `detect_speech()` |
+| `probs()` | Probabilities from the last `detect_speech()`, a float32 `memoryview` |
 | `segments_from_probs(params=None)` | Segments from those probabilities, using `WhisperVadParams` |
 | `segments_from_samples(samples, params=None)` | `detect_speech()` then `segments_from_probs()` |
 | `close()`, `is_valid` | Free the model; open flag |
@@ -326,14 +403,22 @@ max_id = lang_max_id()  # Returns ~100
 ### Module Functions
 
 ```python
-from inferna.whisper import version, print_system_info
+from inferna.whisper import version, print_system_info, disable_logging, ggml_backend_load_all
 
 # Get whisper.cpp version
 ver = version()
 
 # Get system info (CPU features, etc.)
 info = print_system_info()
+
+# Load all ggml backends (CUDA, Metal, Vulkan, ...)
+ggml_backend_load_all()
+
+# Silence C-level log output
+disable_logging()
 ```
+
+llama.cpp, whisper.cpp and stable-diffusion.cpp share one ggml. `disable_logging()` therefore also silences ggml output from llama.
 
 ## Audio Preparation
 
@@ -419,14 +504,11 @@ def transcribe_with_timestamps(audio_path: str, model_path: str) -> list:
 
 ### Word-Level Timestamps
 
+`token_timestamps` fills `WhisperTokenData.t0` and `t1`, in centiseconds:
+
 ```python
 def transcribe_with_word_timestamps(audio_path: str, model_path: str) -> list:
-    params = WhisperContextParams()
-    params.flash_attn = False  # DTW requires it off
-    params.dtw_token_timestamps = True
-    params.dtw_aheads_preset = WhisperAheadsPreset.BASE_EN  # must match the model
-
-    ctx = WhisperContext(model_path, params)
+    ctx = WhisperContext(model_path)
     samples = load_audio(audio_path)
 
     fparams = WhisperFullParams()
@@ -449,6 +531,8 @@ def transcribe_with_word_timestamps(audio_path: str, model_path: str) -> list:
 
     return words
 ```
+
+For DTW timestamps, configure `WhisperContextParams` as in [WhisperContextParams](#whispercontextparams) and read `token_data.t_dtw` instead.
 
 ### Batch Processing
 
@@ -491,29 +575,26 @@ with ThreadPoolExecutor(max_workers=2) as pool:
 
 ### Streaming Transcription
 
-For real-time or streaming audio, process in chunks:
+`inferna.whisper.streaming` implements a rolling window. Every `step_ms` of new audio, it re-transcribes the last `length_ms`.
 
 ```python
-def transcribe_stream(audio_stream, model_path: str, chunk_seconds: float = 30.0):
-    ctx = WhisperContext(model_path)
-    params = WhisperFullParams()
-    params.single_segment = True
+from inferna.whisper.streaming import WhisperStreamer, transcribe_stream
 
-    chunk_samples = int(16000 * chunk_seconds)
-    buffer = np.array([], dtype=np.float32)
+with WhisperStreamer("models/ggml-base.en.bin", step_ms=3000, length_ms=10000) as streamer:
+    for chunk in mic_chunks():  # 16 kHz mono float32
+        for seg in streamer.feed(chunk):
+            print("FINAL" if seg.is_final else "partial", seg.t0, seg.t1, seg.text)
+    for seg in streamer.flush():
+        print("FINAL", seg.t0, seg.t1, seg.text)
 
-    for chunk in audio_stream:
-        buffer = np.concatenate([buffer, chunk])
-
-        if len(buffer) >= chunk_samples:
-            ctx.full(buffer[:chunk_samples], params)
-
-            for i in range(ctx.full_n_segments()):
-                yield ctx.full_get_segment_text(i)
-
-            # Keep overlap for continuity
-            buffer = buffer[chunk_samples - 1600:]  # 100ms overlap
+# Iterator form
+for seg in transcribe_stream(mic_chunks(), model_path="models/ggml-base.en.bin"):
+    print(seg.text)
 ```
+
+`WhisperStreamer(model_path, *, step_ms=3000, length_ms=10000, language="en", translate=False, n_threads=4, verbose=False)`. `transcribe_stream` takes the same keywords.
+
+Each `StreamSegment` has `text`, `t0` and `t1` (seconds from the first `feed()`), and `is_final`. A non-final segment can be re-emitted with new text on the next pass. `language=None` auto-detects on each pass.
 
 ## Model Selection
 

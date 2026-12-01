@@ -218,6 +218,14 @@ class TestSDImage:
         assert img.height == 64
         assert img.channels == 3
 
+    def test_data_is_uint8_memoryview(self):
+        arr = np.zeros((4, 6, 3), dtype=np.uint8)
+        arr[1, 2] = [255, 128, 64]
+        data = SDImage.from_numpy(arr).data
+        assert isinstance(data, memoryview)
+        assert data.format == "B" and data.shape == (4, 6, 3)
+        assert np.array_equal(np.asarray(data), arr)
+
     def test_to_numpy(self):
         arr = np.zeros((64, 64, 3), dtype=np.uint8)
         arr[10:20, 10:20] = [255, 128, 64]

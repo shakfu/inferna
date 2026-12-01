@@ -1,32 +1,42 @@
 # Cancelling generation
 
-`LLM` supports thread-safe cancellation of an in-flight generation at two layers:
+Every long-running native call in inferna can be stopped from another thread. A cancelled call returns normally. The object stays usable.
 
-- **Between tokens** — a `threading.Event` polled in the per-token loop. Sub-millisecond latency in steady-state generation.
+| Object | How to cancel | Result |
+|---|---|---|
+| `LLM` | `llm.cancel()` | `Response.finish_reason == "cancelled"` |
+| `core.Session` | `session.cancel()` | `GenerateResult.finish_reason == "cancelled"` |
+| `core.TokenStream`, `LLM` stream | `close()`, leave a `with` block, or drop it | Generation stops; the worker is joined |
+| `AsyncLLM`, `core.AsyncSession` | Cancel the awaiting task | Generation stops; `CancelledError` propagates |
+| `core.Transcriber` | `transcriber.cancel()` | `Transcription.cancelled is True` |
+| `SDContext` | `ctx.cancel(mode)` | See [Stable Diffusion](#stable-diffusion) |
 
-- **Mid-decode** — a nogil `ggml_abort_callback` reads a C-level flag and aborts the in-progress `llama_decode` from inside ggml's compute graph. This is what makes cancellation responsive during long prompt prefill, where a single `decode` call may run for seconds.
+## How it works
 
-Both layers are wired by a single call: `llm.cancel()`.
+A `core.Session` holds one `std::atomic<bool>` cancel flag. `Session.cancel()` sets it. The flag is read in two places:
 
-## What "abort" means
+- **Between tokens.** The C++ generation loop checks it once per token.
+- **Mid-decode.** An abort callback installed on the `llama_context` reads it during `llama_decode`. ggml then stops scheduling the graph and `llama_decode` returns early. This makes cancellation fast during a long prompt prefill.
 
-`ggml_abort_callback` is cooperative: when it returns non-zero, ggml stops scheduling further ops in the current graph and `llama_decode` returns early. **The process is not killed.** Control returns to Python normally, the partially-produced tokens are yielded, and the `LLM` object remains reusable for the next call. Only the in-progress batch is discarded.
+The process is not killed. Tokens produced before the cancel are returned. Only the in-progress batch is discarded. A cancel that aborts a decode also clears the prompt cache.
 
-The cancel flag auto-clears at the start of each generation, so a stale `cancel()` does not leak into the next call.
+`generate()` clears the flag when it starts, so a stale `cancel()` does not affect the next call.
+
+`LLM.cancel()` sets a Python-side flag and calls `Session.cancel()` on the live session.
 
 ## API
 
-- `LLM.cancel()` — request cancellation. Safe from any thread.
-
-- `LLM.cancel_requested` — read-only `bool` property.
-
-- `LLM.install_sigint_handler()` — opt-in Ctrl-C handler. Returns a context manager / handle with `.restore()`.
-
-- `LlamaContext.cancel` — read/write `bool` mirror of the C-level flag, for direct lower-level use.
+- `LLM.cancel()`: request cancellation. Safe from any thread.
+- `LLM.cancel_requested`: read-only `bool`. True until the next generation starts.
+- `LLM.install_sigint_handler()`: opt-in Ctrl-C handler. Returns a handle with `.restore()` that is also a context manager.
+- `core.Session.cancel()`: stop a running `generate()`, `stream()` or `generate_batch()`.
+- `core.TokenStream.close()`: cancel, wait for the worker, and free the `Session`. Idempotent.
+- `core.Transcriber.cancel()`: stop a running `transcribe()`.
+- `SDContext.cancel(mode=CancelMode.ALL)`: stop image or video generation.
 
 ## Examples
 
-### 1. Cancel from another thread
+### 1. Cancel an LLM from another thread
 
 ```python
 import threading
@@ -36,16 +46,14 @@ llm = LLM("models/Llama-3.2-1B-Instruct-Q8_0.gguf")
 config = GenerationConfig(max_tokens=512, temperature=0.0)
 
 threading.Timer(0.1, llm.cancel).start()
-
-chunks = list(llm("Write a long essay about cats.", config=config, stream=True))
-print(f"got {len(''.join(chunks))} chars before cancel")
+r = llm("Write a long essay about cats.", config=config)
+print(r.finish_reason, len(r.text))  # cancelled ...
 
 # The LLM is still usable.
-followup = llm("Say hi.", config=GenerationConfig(max_tokens=10))
-print(followup)
+print(llm("Say hi.", config=GenerationConfig(max_tokens=10)))
 ```
 
-### 2. Ctrl-C handler — interrupts even mid-prefill
+### 2. Ctrl-C handler
 
 ```python
 from inferna import LLM, GenerationConfig
@@ -57,68 +65,100 @@ with llm.install_sigint_handler():
     for chunk in llm(huge_prompt, config=GenerationConfig(max_tokens=200), stream=True):
         print(chunk, end="", flush=True)
 
-# After Ctrl-C: prior SIGINT handler is restored, llm still usable.
-print("\n-- back to normal --")
+# The previous SIGINT handler is restored.
 print(llm("ok?", config=GenerationConfig(max_tokens=5)))
 ```
 
-`install_sigint_handler()` is opt-in by design; inferna does not touch signal handlers otherwise. The previous handler is saved and restored on `.restore()` / `__exit__`, so it composes with Click, Jupyter, asyncio, etc. Must be called from the main thread (`signal.signal` restriction).
+`install_sigint_handler()` is opt-in. inferna installs no signal handler otherwise. It saves the previous handler and restores it on `.restore()` or `__exit__`. Call it from the main thread; `signal.signal` requires this.
 
-### 3. Cancel-on-disconnect in a FastAPI / SSE sidecar
+### 3. Close a stream early
 
-The motivating use case: a streaming HTTP server should free the GPU when the client closes the connection, instead of running to `max_tokens`.
+Closing a stream cancels generation and waits for the worker thread. The `LLM` or `Session` is free again when `close()` returns.
 
 ```python
-import asyncio
+from inferna import core
+
+model = core.Model("models/Llama-3.2-1B-Instruct-Q8_0.gguf")
+session = core.Session(model, n_ctx=4096)
+
+with session.stream("Count to 1000:", max_tokens=2048) as ts:
+    for i, piece in enumerate(ts):
+        print(piece, end="")
+        if i == 20:
+            break  # leaving the block closes the stream
+
+print(ts.result.finish_reason)  # cancelled
+```
+
+Breaking out of an `LLM(..., stream=True)` loop and dropping the iterator has the same effect. Call `.close()` on it to release the `LLM` without waiting for garbage collection.
+
+### 4. Cancel on client disconnect (FastAPI / SSE)
+
+`AsyncLLM.stream` cancels generation when the loop exits early, on a `timeout`, or when the task is cancelled.
+
+```python
 from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
-from inferna import LLM, GenerationConfig
+from inferna import AsyncLLM, GenerationConfig
 
 app = FastAPI()
-llm = LLM("models/Llama-3.2-1B-Instruct-Q8_0.gguf")
+llm = AsyncLLM("models/Llama-3.2-1B-Instruct-Q8_0.gguf")
 
 @app.get("/stream")
 async def stream(request: Request, prompt: str):
     async def gen():
-        loop = asyncio.get_running_loop()
-        it = iter(llm(prompt, config=GenerationConfig(max_tokens=2048), stream=True))
-        try:
-            while True:
+        async with llm.stream(prompt, GenerationConfig(max_tokens=2048)) as chunks:
+            async for chunk in chunks:
                 if await request.is_disconnected():
-                    llm.cancel()           # aborts mid-decode
-                    break
-                chunk = await loop.run_in_executor(None, next, it, None)
-                if chunk is None:
-                    break
+                    break  # aclose() cancels generation
                 yield f"data: {chunk}\n\n"
-        finally:
-            llm.cancel()                   # idempotent; safe on normal exit too
 
     return StreamingResponse(gen(), media_type="text/event-stream")
 ```
 
-### 4. Direct use of `LlamaContext.cancel`
+Cancelling a task that awaits `await llm(prompt)` also cancels its generation.
 
-For callers working below the `LLM` API:
+### 5. Cancel a transcription
 
 ```python
-from inferna import LLM
+import threading
+from inferna import core
 
-llm = LLM("models/Llama-3.2-1B-Instruct-Q8_0.gguf")
-list(llm("warm up", stream=True))   # forces _ensure_context()
-ctx = llm._ctx
-
-ctx.cancel = True                   # sets the C bint
-assert ctx.cancel is True
-ctx.cancel = False                  # clear before next call
+t = core.Transcriber("models/ggml-base.en.bin")
+threading.Timer(2.0, t.cancel).start()
+r = t.transcribe(samples, language="en")  # 16 kHz mono float32
+print(r.cancelled, len(r.segments))
 ```
 
-## Notes and caveats
+## Stable Diffusion
 
-- **Performance.** The between-token check is one `Event.is_set()` per token (sub-microsecond). The mid-decode callback is `noexcept nogil` and does a single indirect load per ggml op poll. Overhead is not measurable against decode time.
+`SDContext.cancel(mode)` stops a generation running on another thread. `mode` is a `CancelMode` from `inferna.sd`:
 
-- **Memory model.** The C flag is a plain `bint`, not a C11 atomic. Aligned word writes are atomic on every CPU inferna targets; a stale read just delays cancellation by one op poll. This is acceptable for a one-shot "abort now" signal.
+| Mode | Effect |
+|---|---|
+| `CancelMode.ALL` (default) | Stop the current generation as soon as possible |
+| `CancelMode.NEW_LATENTS` | Finish the current sample, skip the remaining batch latents, return what is done |
+| `CancelMode.RESET` | Clear a pending cancel request |
 
-- **Custom abort callbacks.** `LLM` auto-installs the cancel callback on every context creation. Calling `LlamaContext.set_abort_callback()` with a Python callable overrides it. To combine user logic with cancellation, consult `ctx.cancel` (or your own state) inside that Python callback.
+```python
+import threading
+from inferna.sd import SDContext, SDContextParams, CancelMode
 
-- **Stable Diffusion.** `inferna.sd` does **not** currently support cancellation; `generate_image()` is a single blocking C call with no abort path. Tracked against upstream [leejet/stable-diffusion.cpp#1124](https://github.com/leejet/stable-diffusion.cpp/pull/1124).
+params = SDContextParams()
+params.model_path = "models/sd_xl_turbo_1.0.q8_0.gguf"
+with SDContext(params) as ctx:
+    threading.Timer(5.0, ctx.cancel, args=(CancelMode.NEW_LATENTS,)).start()
+    images = ctx.generate(prompt="a lighthouse", batch_count=4, sample_steps=4, cfg_scale=1.0)
+```
+
+## Low-level: `LlamaContext.cancel`
+
+Code that uses `LlamaContext` directly, without `LLM` or `core`, has its own atomic flag. `LlamaContext.cancel` reads and writes it from any thread. `install_cancel_callback()` makes `decode` honour it.
+
+```python
+ctx.install_cancel_callback()  # once per context
+ctx.cancel = True              # from another thread: abort the running decode
+ctx.cancel = False             # clear before the next decode
+```
+
+`LlamaContext.set_abort_callback()` with a Python callable replaces this callback. To combine both, read `ctx.cancel` inside your callback.

@@ -29,7 +29,7 @@ The stable diffusion module provides Python bindings to stable-diffusion.cpp, en
 ```python
 from inferna.sd import text_to_image
 
-images = text_to_image(
+image = text_to_image(
     model_path="models/sd_xl_turbo_1.0.q8_0.gguf",
     prompt="a photo of a cute cat",
     width=512,
@@ -38,7 +38,7 @@ images = text_to_image(
     cfg_scale=1.0
 )
 
-images[0].save("output.png")
+image.save("output.png")
 ```
 
 ### With Model Reuse
@@ -67,7 +67,7 @@ with SDContext(params) as ctx:
 
 #### text_to_image()
 
-Generate images from a text prompt.
+Generate one image from a text prompt.
 
 ```python
 def text_to_image(
@@ -77,11 +77,10 @@ def text_to_image(
     width: int = 512,
     height: int = 512,
     seed: int = -1,
-    batch_count: int = 1,
     sample_steps: int = 20,
     cfg_scale: float = 7.0,
-    sample_method: SampleMethod = None,
-    scheduler: Scheduler = None,
+    sample_method: SampleMethod = SampleMethod.COUNT,
+    scheduler: Scheduler = Scheduler.COUNT,
     n_threads: int = -1,
     vae_path: str = None,
     taesd_path: str = None,
@@ -89,7 +88,6 @@ def text_to_image(
     clip_g_path: str = None,
     t5xxl_path: str = None,
     control_net_path: str = None,
-    lora_model_dir: str = None,
     clip_skip: int = -1,
     eta: float = float('inf'),
     slg_scale: float = 0.0,
@@ -100,7 +98,7 @@ def text_to_image(
     keep_clip_on_cpu: bool = False,
     keep_vae_on_cpu: bool = False,
     diffusion_flash_attn: bool = False
-) -> List[SDImage]
+) -> SDImage
 ```
 
 | Parameter | Type | Default | Description |
@@ -111,11 +109,10 @@ def text_to_image(
 | `width` | int | 512 | Output width |
 | `height` | int | 512 | Output height |
 | `seed` | int | -1 | Random seed (-1 = random) |
-| `batch_count` | int | 1 | Number of images |
 | `sample_steps` | int | 20 | Sampling steps |
 | `cfg_scale` | float | 7.0 | CFG guidance scale |
-| `sample_method` | SampleMethod | None | Sampling method |
-| `scheduler` | Scheduler | None | Noise scheduler |
+| `sample_method` | SampleMethod | COUNT | Sampling method (COUNT = model default) |
+| `scheduler` | Scheduler | COUNT | Noise scheduler (COUNT = model default) |
 | `clip_skip` | int | -1 | CLIP layers to skip |
 | `n_threads` | int | -1 | Thread count (-1 = auto) |
 | `eta` | float | inf | Eta for samplers (inf = auto-resolve per method) |
@@ -126,6 +123,14 @@ def text_to_image(
 | `offload_to_cpu` | bool | False | Offload weights to CPU (low VRAM) |
 | `diffusion_flash_attn` | bool | False | Use flash attention |
 
+#### text_to_images()
+
+Same parameters as `text_to_image()`, plus `batch_count: int = 1`. Returns `List[SDImage]`.
+
+```python
+images = text_to_images(model_path="model.gguf", prompt="a cat", batch_count=4)
+```
+
 #### image_to_image()
 
 Transform an existing image with text guidance.
@@ -133,7 +138,7 @@ Transform an existing image with text guidance.
 ```python
 def image_to_image(
     model_path: str,
-    init_image: SDImage,
+    init_image: SDImage | str,     # a path is loaded with SDImage.load()
     prompt: str,
     negative_prompt: str = "",
     strength: float = 0.75,
@@ -168,7 +173,6 @@ if ctx.is_valid:
         height=512,
         sample_steps=20,
         cfg_scale=7.0,
-        flow_shift=0.0
     )
 ```
 
@@ -177,15 +181,47 @@ if ctx.is_valid:
 | Method | Description |
 |--------|-------------|
 | `generate(...)` | Generate images from text prompt |
-| `generate_video(...)` | Generate video frames (requires video model) |
+| `generate_video(...)` | Generate video frames (requires video model); see below |
+| `set_progress_callback(cb)` | `cb(step, steps, seconds_per_step)` for generations on this context only; `None` clears |
+| `set_log_callback(cb)` | `cb(level, text)` for log lines emitted while this context generates; `None` clears |
+| `set_generation_progress_callback(cb)` | `cb(SDGenerationProgress)` with stage, detail, unit, sample_pass, completed, total; this context only |
 | `get_default_sample_method()` | Get model's default sampler |
 | `get_default_scheduler()` | Get model's default scheduler |
 | `is_valid` | Check if context is valid |
-| `supports_image_generation` | `bool` — model can run `generate()` / txt2img (false for WAN-style video-only models) |
-| `supports_video_generation` | `bool` — model can run `generate_video()` |
+| `supports_image_generation` | `bool` -- model can run `generate()` / txt2img (false for WAN-style video-only models) |
+| `supports_video_generation` | `bool` -- model can run `generate_video()` |
 | `model_version` | Detected model family, e.g. `"SDXL"` |
 | `load_control_net(path)` | Load or replace the ControlNet without reloading the model |
 | `unload_control_net()`, `has_control_net` | Drop the ControlNet; whether one is loaded |
+
+#### generate_video()
+
+```python
+frames = ctx.generate_video(
+    prompt="a cat walking",
+    negative_prompt="",
+    width=512,
+    height=512,
+    seed=-1,
+    video_frames=16,
+    sample_steps=20,
+    cfg_scale=7.0,
+    sample_method=None,          # None = model default
+    scheduler=None,              # None = model default
+    init_image=None,             # first frame (i2v)
+    end_image=None,              # last frame (flf2v)
+    strength=0.75,
+    clip_skip=-1,
+    eta=float('inf'),            # inf = auto-resolve per method
+    moe_boundary=0.875,          # Wan2.2 MoE high/low-noise switch
+    vace_strength=1.0,
+    fps=-1,
+    loras=None,                  # list of dicts, as SDImageGenParams.set_loras
+    flow_shift=float('inf'),     # inf = auto-detect
+)
+```
+
+Returns `List[SDImage]`, one per frame.
 
 ### SDContextParams
 
@@ -208,8 +244,6 @@ params.taesd_path = "taesd.safetensors"       # TAESD for fast preview
 params.control_net_path = "controlnet.gguf"   # ControlNet model
 params.photo_maker_path = "photomaker.bin"    # PhotoMaker model
 params.high_noise_diffusion_model_path = "..."  # High-noise model (Wan2.2 MoE)
-params.lora_model_dir = "loras/"              # LoRA directory
-params.embedding_dir = "embeddings/"          # Embeddings directory
 params.tensor_type_rules = "^vae\\.=f16"      # Mixed precision rules
 params.tokenizer = "tokenizer.json"           # Required for PiD and Lens models
 
@@ -220,7 +254,6 @@ params.rng_type = RngType.CUDA                # RNG type
 params.sampler_rng_type = RngType.CPU         # Sampler RNG type
 params.prediction = Prediction.COUNT          # Prediction type (COUNT = auto-detect)
 params.lora_apply_mode = LoraApplyMode.AUTO   # LoRA application mode
-params.chroma_t5_mask_pad = 0                 # Chroma T5 mask pad
 
 # Boolean flags
 params.enable_mmap = True                     # Enable memory-mapped loading
@@ -233,9 +266,6 @@ params.vae_conv_direct = False                # VAE direct convolution
 params.tae_preview_only = False               # TAESD for preview only
 params.circular_x = False                     # Circular padding X (tileable)
 params.circular_y = False                     # Circular padding Y (tileable)
-params.qwen_image_zero_cond_t = False         # Zero conditioning for Qwen
-params.chroma_use_dit_mask = True             # DiT mask for Chroma
-params.chroma_use_t5_mask = False             # T5 mask for Chroma
 
 # CPU offload / low-VRAM. Upstream replaced the old offload_params_to_cpu /
 # keep_*_on_cpu flags with backend-assignment specs; use the helper, which
@@ -271,6 +301,9 @@ print(img.is_valid)
 img.save("output.png")
 img.save("output.jpg", quality=90)
 img.save("output.bmp")
+
+# Raw pixels without numpy: uint8 memoryview shaped (H, W, C), a copy
+mv = img.data
 
 # Convert to numpy (requires numpy)
 arr = img.to_numpy()  # Returns (H, W, C) uint8 array
@@ -335,6 +368,9 @@ params.set_mask_image(mask_img)
 
 # Set control image for ControlNet
 params.set_control_image(control_img, strength=0.8)
+
+# LoRAs: dicts with "path", optional "multiplier" (1.0) and "is_high_noise" (False)
+params.set_loras([{"path": "loras/style.safetensors", "multiplier": 0.8}])
 
 # Access sample parameters
 sample = params.sample_params
@@ -449,7 +485,7 @@ Sampling methods for diffusion:
 | `DPMPP2M_SDE` | DPM++ 2M SDE |
 | `DPMPP2M_SDE_BT` | DPM++ 2M SDE (Brownian tree) |
 | `LMS` | LMS |
-| `COUNT` | Sentinel — auto-resolve per model (default) |
+| `COUNT` | Sentinel -- auto-resolve per model (default) |
 
 ### Scheduler
 
@@ -474,7 +510,7 @@ Noise schedulers:
 | `FLUX` | Flux scheduler |
 | `BETA` | Beta scheduler |
 | `LLADA_IMAGE` | `llada_image` |
-| `COUNT` | Sentinel — auto-resolve per model (default) |
+| `COUNT` | Sentinel -- auto-resolve per model (default) |
 
 ### Prediction
 
@@ -490,7 +526,10 @@ Prediction types:
 | `SEFI_FLOW` | `sefi_flow` |
 | `MINIT2I_FLOW` | `minit2i_flow` |
 | `SENSENOVA_U1_FLOW` | `sensenova_u1_flow` |
-| `COUNT` | Sentinel — auto-detect from the model (default) |
+| `FLUX3_FLOW` | `flux3_flow` |
+| `H3_AV_FLOW` | `h3_av_flow` |
+| `MING_IMAGE_FLOW` | `ming_image_flow` |
+| `COUNT` | Sentinel -- auto-detect from the model (default) |
 
 ### SDType
 
@@ -563,15 +602,14 @@ from inferna.sd import (
 
 # Log callback
 def log_cb(level: LogLevel, text: str):
-    level_names = {0: 'DEBUG', 1: 'INFO', 2: 'WARN', 3: 'ERROR'}
-    print(f'[{level_names.get(level, level)}] {text}', end='')
+    print(f'[{level.name}] {text}', end='')
 
 set_log_callback(log_cb)
 
 # Progress callback
-def progress_cb(step: int, steps: int, time_ms: float):
+def progress_cb(step: int, steps: int, seconds_per_step: float):
     pct = (step / steps) * 100 if steps > 0 else 0
-    print(f'Step {step}/{steps} ({pct:.1f}%) - {time_ms:.2f}s')
+    print(f'Step {step}/{steps} ({pct:.1f}%) - {seconds_per_step:.2f}s/step')
 
 set_progress_callback(progress_cb)
 
@@ -593,6 +631,15 @@ set_log_callback(None)
 set_progress_callback(None)
 set_preview_callback(None)
 ```
+
+The module-level progress and log hooks are process-wide. For two contexts on two threads, set callbacks per context:
+
+```python
+ctx.set_progress_callback(progress_cb)
+ctx.set_log_callback(log_cb)
+```
+
+A context's callback receives only events from its own generation on the calling thread. Other events go to the module-level callback. While no callback is set, sd prints its own console progress bar and log output.
 
 ## Model Conversion
 
@@ -819,9 +866,20 @@ python -m inferna.sd info
 | `--t5xxl` | T5-XXL model (SD3/FLUX) |
 | `--llm` | LLM text encoder (FLUX2) |
 | `--llm-vision` | LLM vision encoder |
-| `--control-net` | ControlNet model |
-| `--lora-dir` | LoRA models directory |
-| `--embd-dir` | Embeddings directory |
+| `--high-noise-diffusion-model` | High-noise diffusion model (Wan2.2 MoE) |
+| `--tensor-type-rules` | Tensor type rules, e.g. `"^vae\.=f16"` |
+| `--tokenizer` | `tokenizer.json` path, or `main=FILE,clip-l=FILE,clip-g=FILE`; required for PiD and Lens |
+
+`video` takes these model options too. `upscale` and `convert` take their own.
+
+**ControlNet Options** (`controlnet` only):
+
+| Option | Description |
+|--------|-------------|
+| `--control-net` | ControlNet model (required) |
+| `--control-image` | Control image (required) |
+| `--control-strength` | Control strength (default 0.9) |
+| `--canny` | Apply Canny edge detection to the control image |
 
 **Generation Options**:
 
@@ -830,8 +888,8 @@ python -m inferna.sd info
 | `--prompt`, `-p` | Text prompt |
 | `--negative`, `-n` | Negative prompt |
 | `--output`, `-o` | Output file path |
-| `--width`, `-W` | Image width |
-| `--height`, `-H` | Image height |
+| `--width`, `-W` | Image width (default 512; img2img, inpaint and controlnet use the input image's) |
+| `--height`, `-H` | Image height (as `--width`) |
 | `--steps` | Sampling steps |
 | `--cfg-scale` | CFG guidance scale |
 | `--seed`, `-s` | Random seed (-1 = random) |
@@ -846,6 +904,7 @@ python -m inferna.sd info
 | `--scheduler` | Noise scheduler, named the same two ways |
 | `--eta` | Eta for DDIM/TCD |
 | `--rng` | RNG type (std_default, cuda, cpu) |
+| `--sampler-rng` | Sampler RNG type (std_default, cuda, cpu) |
 | `--prediction` | Prediction type override |
 
 **Guidance Options**:
@@ -863,16 +922,49 @@ python -m inferna.sd info
 | `--clip-on-cpu` | Keep CLIP on CPU |
 | `--vae-on-cpu` | Keep VAE on CPU |
 | `--control-net-cpu` | Keep ControlNet on CPU |
+| `--params-backend SPEC` | Where module weights live, e.g. `"te=cpu"`; computation stays on the GPU |
+| `--auto-fit [on\|off]` | Place modules by free memory (upstream default on); `--offload-to-cpu` or `--params-backend` turns it off |
+| `--disable-prefetch` | Disable async prefetch of the next segment's weights |
+| `--disable-segmented-compute` | Force monolithic graphs |
 | `--diffusion-fa` | Flash attention |
+| `--diffusion-conv-direct` | Direct convolution in diffusion |
+| `--vae-conv-direct` | Direct convolution in VAE |
+
+**VAE Tiling and Preview Options** (not on `video`):
+
+| Option | Description |
+|--------|-------------|
 | `--vae-tiling` | Enable VAE tiling |
+| `--vae-tile-size` | Tile size in pixels, WxH (default 256x256) |
+| `--vae-tile-overlap` | Tile overlap fraction (default 0.5) |
+| `--preview` | Preview mode (none, proj, tae, vae) |
+| `--preview-path` | Preview output path (default `./preview.png`) |
+| `--preview-interval` | Preview every N steps (default 1) |
+| `--preview-noisy` | Preview noisy instead of denoised latents |
+| `--taesd-preview-only` | Use TAESD only for preview, not final decode |
 
 **Other Options**:
 
 | Option | Description |
 |--------|-------------|
+| `--lora-apply-mode` | LoRA mode (auto, immediately, at_runtime) |
+| `--flow-shift` | Flow shift for SD3.x/Wan models; `video` passes it too |
 | `--verbose`, `-v` | Verbose output |
 | `--progress` | Show progress |
-| `--preview` | Preview mode (none, proj, tae, vae) |
+
+**Video Options** (`video` only):
+
+| Option | Description |
+|--------|-------------|
+| `--video-frames` | Frame count (default 16) |
+| `--fps` | Frames per second (default 24) |
+| `--init-img`, `-i` | First frame |
+| `--end-img` | Last frame (flf2v) |
+| `--moe-boundary` | MoE boundary for Wan2.2 (default 0.875) |
+
+`video` takes the sampler, memory and misc options, but no guidance, VAE tiling or preview options.
+
+**Upscale Options**: `--model`, `--input`, `--output`, `--factor`/`-f` (default: the model's), `--repeats`/`-r`, `--threads`, `--offload-to-cpu`, `--verbose`.
 
 ## Supported Models
 

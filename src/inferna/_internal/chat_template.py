@@ -28,6 +28,7 @@ def apply_template(
     messages: List[Dict[str, Any]],
     template: Optional[str] = None,
     add_generation_prompt: bool = True,
+    enable_thinking: bool = True,
 ) -> str:
     """Render ``messages`` against ``model``'s chat template.
 
@@ -39,6 +40,9 @@ def apply_template(
             (``chatml``, ``llama3``, ``gemma``, ...).
         add_generation_prompt: Append the assistant prefix that primes the
             model for a reply. Off for log-likelihood scoring.
+        enable_thinking: Sets the template's ``enable_thinking`` variable.
+            True matches llama-server; False turns reasoning off in
+            templates that read it (Qwen3, ...).
 
     Returns:
         Formatted prompt string.
@@ -62,7 +66,11 @@ def apply_template(
         return cast(
             str,
             model.apply_chat_template(
-                messages, template=tmpl, use_jinja=use_jinja, add_generation_prompt=add_generation_prompt
+                messages,
+                template=tmpl,
+                use_jinja=use_jinja,
+                add_generation_prompt=add_generation_prompt,
+                enable_thinking=enable_thinking,
             ),
         )
     except TemplateError as exc:
@@ -72,7 +80,11 @@ def apply_template(
         return cast(
             str,
             model.apply_chat_template(
-                messages, template=tmpl, use_jinja=False, add_generation_prompt=add_generation_prompt
+                messages,
+                template=tmpl,
+                use_jinja=False,
+                add_generation_prompt=add_generation_prompt,
+                enable_thinking=enable_thinking,
             ),
         )
 

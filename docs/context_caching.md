@@ -1,16 +1,27 @@
 # Context Caching and Resource Management
 
-This document describes how inferna manages LLM contexts and resources for optimal performance and memory efficiency.
+This page covers how `LLM` and `core.Session` keep a context and its KV cache between calls, and how to release them.
 
 ## Overview
 
-The `LLM` class manages the lifecycle of llama.cpp contexts, which hold the KV cache and other state needed for text generation. Starting with v0.1.14, contexts are intelligently cached and reused to avoid unnecessary allocation overhead.
+`LLM` loads one `core.Model` and creates a `core.Session` on the first generation. A `Session` owns one `llama_context` and its KV cache. `LLM` reuses the `Session` across calls while it is large enough.
 
-## Context Lifecycle
+## Context lifecycle
 
-### Automatic Context Reuse
+### Session sizing
 
-When you call an `LLM` instance multiple times, the context is reused when possible:
+`LLM` sizes the `Session` to `config.n_ctx`. When `n_ctx` is `None`, it uses prompt tokens plus `max_tokens`.
+
+`LLM` creates a new `Session` when:
+
+1. No `Session` exists yet (first generation, or after `close()` / `reset_context()`).
+2. The required size exceeds the current `Session`'s `n_ctx`.
+
+A `Session` never shrinks. A smaller request reuses the larger `Session`.
+
+### Prompt (KV prefix) cache
+
+Each `generate()` keeps the KV of the longest token prefix shared with the previous call. Only the remaining tokens are decoded. A multi-turn chat that resends its history therefore decodes only the new turn.
 
 ```python
 from inferna import LLM, GenerationConfig
@@ -18,239 +29,129 @@ from inferna import LLM, GenerationConfig
 llm = LLM("models/llama.gguf")
 config = GenerationConfig(max_tokens=100)
 
-# First call creates a context
-response1 = llm("Hello", config=config)
-
-# Second call reuses the same context (KV cache is cleared)
-response2 = llm("Hi there", config=config)
-
-# Context is recreated only if a larger size is needed
-large_config = GenerationConfig(max_tokens=1000)
-response3 = llm("Tell me a story", config=large_config)
+r1 = llm("You are a poet.\n\nWrite about rain.", config=config)
+# Shares the prefix "You are a poet.\n\n": its KV is reused.
+r2 = llm("You are a poet.\n\nWrite about snow.", config=config)
 ```
 
-### When Contexts Are Recreated
+Rules:
 
-A new context is created when:
+- The last prompt token is always decoded, so the sampler gets fresh logits.
+- Tokens after the shared prefix are removed from the KV cache. Earlier calls cannot leak into a new prompt.
+- Recurrent models cannot remove a KV suffix. The cache resets to empty for them.
+- A cancel that aborts a decode, a decode error, `Session.set_loras()` and `Session.generate_batch()` clear the cache.
 
-1. No context exists yet (first generation)
+With `core.Session` directly, `GenerateResult.n_cached` reports how many prompt tokens were reused. `Session.cached_tokens` lists the tokens the next call can reuse.
 
-2. The required context size exceeds the current context size
+```python
+from inferna import core
 
-3. After calling `reset_context()` explicitly
+model = core.Model("models/llama.gguf")
+session = core.Session(model, n_ctx=4096)
+session.generate("System prompt.\n\nQuestion 1", max_tokens=32)
+r = session.generate("System prompt.\n\nQuestion 2", max_tokens=32)
+print(r.n_prompt, r.n_cached)
+```
 
-### KV Cache Clearing
+## Resource management
 
-When a context is reused, the KV cache is automatically cleared via `kv_cache_clear()`. This ensures each generation starts with a clean state while avoiding the overhead of context recreation.
-
-## Resource Management
-
-### Context Manager (Recommended)
-
-The recommended way to use `LLM` is as a context manager:
+### Context manager (recommended)
 
 ```python
 from inferna import LLM, GenerationConfig
 
 with LLM("models/llama.gguf") as llm:
-    config = GenerationConfig(max_tokens=50)
-    response = llm("What is Python?", config=config)
+    response = llm("What is Python?", config=GenerationConfig(max_tokens=50))
     print(response)
-# Resources are automatically released here
+# The Session and the embedder are freed here.
 ```
 
-### Explicit Cleanup
-
-For more control, use the `close()` method:
+### Explicit cleanup
 
 ```python
 llm = LLM("models/llama.gguf")
 try:
-    response = llm("Hello")
-    print(response)
+    print(llm("Hello"))
 finally:
     llm.close()
 ```
 
-### Automatic Cleanup
+`LLM.__del__` also calls `close()`. Garbage collection timing is not deterministic, so call `close()` when timing matters.
 
-The `LLM` class implements `__del__` for automatic cleanup when the object is garbage collected. However, relying on garbage collection is not recommended for timely resource release.
+## API reference
 
-## API Reference
+### `LLM.close()`
 
-### LLM Methods
+Frees the `Session`, the embedder, and the LoRA apply-list.
 
-#### `close()`
+- Safe to call more than once.
+- The model stays loaded.
+- The instance stays usable. The next call creates a new `Session`.
+- LoRA adapters are no longer applied. Call `load_lora()` again to restore them.
 
-Release the context and sampler resources.
+### `LLM.reset_context()`
 
-```python
-llm = LLM("model.gguf")
-llm("Hello")
-llm.close()  # Free GPU memory used by context
-```
-
-- Safe to call multiple times
-
-- The model remains loaded for potential reuse
-
-- After `close()`, the instance can still be used (a new context will be created)
-
-#### `reset_context()`
-
-Force recreation of the context on the next generation.
+Frees the `Session`, so the next generation starts with an empty KV cache. LoRA adapters stay applied.
 
 ```python
-llm = LLM("model.gguf")
-llm("First conversation")
-
-llm.reset_context()  # Clear all state
-
-llm("New conversation")  # Fresh context created
+llm.reset_context()
+llm("New conversation")  # new Session, empty cache
 ```
 
-Use this when you want to ensure a completely fresh start without any cached state.
+Raises `RuntimeError` while the `LLM` is in use, including while a stream from `llm(..., stream=True)` is open. Close or exhaust the stream first.
 
-### LlamaContext Methods
+Prefix reuse already isolates unrelated prompts. Use `reset_context()` to free KV memory, or to measure uncached prefill time.
 
-#### `kv_cache_clear(clear_data=True)`
+### `core.Session.reset()`
 
-Clear the KV cache without recreating the context.
+Clears the KV cache and the prompt cache. The `Session` stays allocated.
+
+## Low-level: `LlamaContext.kv_cache_clear`
+
+Code that drives `LlamaContext` directly manages its own KV cache. `LLM` does not use this method.
 
 ```python
-from inferna.llama.llama_cpp import LlamaContext, LlamaModel, LlamaContextParams
+from inferna.llama.llama_cpp import LlamaContext, LlamaModel, LlamaModelParams, LlamaContextParams
 
-model = LlamaModel("model.gguf", params)
-ctx = LlamaContext(model, ctx_params)
-
-# ... use context for generation ...
-
-ctx.kv_cache_clear()  # Clear KV cache for reuse
-
-# ... use context for new generation ...
+model = LlamaModel("model.gguf", LlamaModelParams())
+ctx = LlamaContext(model, LlamaContextParams())
+# ... decode ...
+ctx.kv_cache_clear()  # clear the KV cache, keep the context
 ```
 
-Parameters:
+`clear_data` (default `True`) also clears the data buffers. `False` clears only the metadata.
 
-- `clear_data` (bool): If True (default), also clear the data buffers. If False, only clear metadata.
+## Memory tips
 
-## Performance Considerations
+1. Use the context manager, or call `close()`, in long-running applications.
+2. Set `n_ctx` in `GenerationConfig` to cap the `Session` size.
+3. Check GPU memory with `nvidia-smi` or Activity Monitor.
 
-### Benefits of Context Reuse
-
-1. **Reduced allocation overhead**: Creating a new context involves GPU memory allocation which can be slow
-
-2. **Consistent memory usage**: Reusing contexts prevents memory fragmentation
-
-3. **Faster subsequent generations**: Only the KV cache needs to be cleared, not the entire context
-
-### When to Force Recreation
-
-Use `reset_context()` when:
-
-- Starting a completely new conversation with no relation to previous ones
-
-- Debugging generation issues
-
-- Switching between very different prompt lengths (though automatic recreation handles this)
-
-### Memory Management Tips
-
-1. **Use context managers** for automatic cleanup
-
-2. **Call `close()`** when done with long-running applications
-
-3. **Monitor memory** with tools like `nvidia-smi` for GPU memory
-
-4. **Set appropriate `n_ctx`** in `GenerationConfig` to avoid oversized contexts
-
-## Example: Long-Running Application
+## Example: long-running service
 
 ```python
 from inferna import LLM, GenerationConfig
 
 def serve_requests(model_path: str):
-    """Example of efficient context reuse in a server."""
     with LLM(model_path) as llm:
         config = GenerationConfig(max_tokens=200)
-
         while True:
-            prompt = get_next_request()  # Your request handling
+            prompt = get_next_request()  # your request handling
             if prompt is None:
                 break
-
-            # Context is reused efficiently across requests
-            response = llm(prompt, config=config)
-            send_response(response)
-    # Resources automatically cleaned up
+            send_response(llm(prompt, config=config).text)
 ```
-
-## Example: Multiple Independent Conversations
-
-```python
-from inferna import LLM, GenerationConfig
-
-llm = LLM("models/llama.gguf")
-config = GenerationConfig(max_tokens=100)
-
-# Conversation 1
-response1 = llm("What is the capital of France?", config=config)
-print(f"Conv 1: {response1}")
-
-# Force fresh context for completely independent conversation
-llm.reset_context()
-
-# Conversation 2 (no KV cache contamination from Conv 1)
-response2 = llm("Explain quantum computing", config=config)
-print(f"Conv 2: {response2}")
-
-llm.close()
-```
-
-## Comparison with Previous Behavior
-
-| Aspect | Before v0.1.14 | v0.1.14+ |
-|--------|---------------|----------|
-| Context per generation | New context created | Reused when size permits |
-| KV cache management | Discarded with context | Cleared via `kv_cache_clear()` |
-| Resource cleanup | Implicit (GC) | Explicit `close()` + context manager |
-| Memory efficiency | Lower | Higher |
-| Generation latency | Higher (allocation) | Lower (reuse) |
 
 ## Troubleshooting
 
-### Memory Not Being Released
+### Memory not released
 
-If GPU memory isn't released after generation:
+Call `llm.close()`, or use `with LLM(...) as llm:`.
 
-```python
-# Ensure explicit cleanup
-llm.close()
+### Context size errors
 
-# Or use context manager
-with LLM("model.gguf") as llm:
-    # ... use llm ...
-# Memory released here
-```
-
-### Unexpected Behavior Between Generations
-
-If generations seem to be affected by previous ones:
+A prompt longer than the `Session`'s `n_ctx` raises `ValueError`. Set a fixed size:
 
 ```python
-# Force a fresh context
-llm.reset_context()
-response = llm("New prompt")
-```
-
-### Context Size Errors
-
-If you get context size errors:
-
-```python
-# Specify a fixed context size
-config = GenerationConfig(
-    max_tokens=100,
-    n_ctx=4096  # Fixed size, won't auto-calculate
-)
+config = GenerationConfig(max_tokens=100, n_ctx=4096)
 ```

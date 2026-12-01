@@ -164,7 +164,7 @@ Generate images with Stable Diffusion:
 ```python
 from inferna.sd import text_to_image
 
-images = text_to_image(
+image = text_to_image(
     model_path="models/sd_xl_turbo_1.0.q8_0.gguf",
     prompt="a photo of a cute cat",
     width=512,
@@ -173,12 +173,23 @@ images = text_to_image(
     cfg_scale=1.0
 )
 
-images[0].save("cat.png")
+image.save("cat.png")
 ```
 
 ## Speech-to-Text
 
-Transcribe audio with Whisper:
+Transcribe audio with Whisper in one call. `samples` is 16 kHz mono float32 audio, in any 1-D buffer:
+
+```python
+from inferna import core
+
+r = core.Transcriber("models/ggml-base.en.bin").transcribe(samples, language="en")
+print(r.text)
+for seg in r.segments:
+    print(f"[{seg.start:.2f}s - {seg.end:.2f}s] {seg.text}")
+```
+
+The lower-level `WhisperContext` API exposes every `whisper_full` parameter:
 
 ```python
 from inferna.whisper import WhisperContext, WhisperFullParams
@@ -194,6 +205,21 @@ for i in range(ctx.full_n_segments()):
     text = ctx.full_get_segment_text(i)
     print(text)
 ```
+
+## Core API
+
+`inferna.core` exposes the C++ layer under `LLM`. One `Model` can serve several `Session`s on separate threads:
+
+```python
+from inferna import core
+
+model = core.Model("models/Llama-3.2-1B-Instruct-Q8_0.gguf")
+session = core.Session(model, n_ctx=4096)
+r = session.generate("Hello", max_tokens=64, on_token=print)
+print(r.text, r.finish_reason)  # finish_reason: "stop", "length" or "cancelled"
+```
+
+See [Threading](threading.md) and [Cancelling](cancelling.md).
 
 ## Next Steps
 

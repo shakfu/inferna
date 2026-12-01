@@ -28,7 +28,7 @@ uv pip install -e .
 **Solution:**
 
 ```bash
-# Check CMake version (need 3.21+)
+# Check CMake version (need 3.26+)
 cmake --version
 
 # Clean and rebuild
@@ -52,6 +52,29 @@ make
 
 # Verify thirdparty structure
 ls thirdparty/llama.cpp/include/
+```
+
+### `ImportError` for `inferna.agents`, `inferna.rag` or `inferna.integrations`
+
+**Cause:** inferna `1.0.0a0` removed these modules. It also removed:
+
+- `inferna.llama.server.python` and `inferna.llama.server.embedded`
+- the `inferna agent`, `inferna rag` and `inferna server` commands
+
+**Solution:** Install [cyllama](https://github.com/shakfu/cyllama). It keeps each module under the same name (`cyllama.agents`, `cyllama.rag`, ...). To serve over HTTP, run upstream `llama-server` directly or through `LlamaServer` ([Server Usage](server_usage_examples.md)).
+
+### Free-threaded Python installs the wrong wheel or builds from source
+
+**Cause:** Free-threaded interpreters (3.13t, 3.14t) cannot load `cp312-abi3` wheels. The GitHub release carries `cp313t` and `cp314t` wheels for:
+
+- CPU (Linux, Windows)
+- Metal (macOS arm64)
+- CUDA 12.4 (Linux)
+
+**Solution:** Install one of those wheels from the [GitHub release](https://github.com/shakfu/inferna/releases). For other GPU backends, use a GIL interpreter (3.12+). Check the interpreter:
+
+```bash
+python -c "import sys; print(sys._is_gil_enabled())"   # False on a free-threaded build
 ```
 
 ## Model Loading Issues
@@ -81,8 +104,11 @@ ls thirdparty/llama.cpp/include/
 3. **Use correct GGUF format:** Inferna requires GGUF format (not GGML). Convert older models:
 
    ```bash
-   # Use llama.cpp's conversion tool
-   python llama.cpp/convert.py old-model.bin --outfile new-model.gguf
+   # From a Hugging Face checkpoint
+   python llama.cpp/convert_hf_to_gguf.py path/to/hf-model --outfile new-model.gguf
+
+   # From a legacy GGML file
+   python llama.cpp/convert_llama_ggml_to_gguf.py --input old-model.bin --output new-model.gguf
    ```
 
 ### "Out of memory" / VRAM Exhaustion
@@ -105,8 +131,8 @@ ls thirdparty/llama.cpp/include/
    ```python
    from inferna import estimate_gpu_layers
 
-   estimate = estimate_gpu_layers("model.gguf", available_vram_mb=8000)
-   print(f"Recommended: {estimate.n_gpu_layers} GPU layers")
+   estimate = estimate_gpu_layers("model.gguf", gpu_memory_mb=8000)
+   print(f"Recommended: {estimate.layers} GPU layers")
    ```
 
 3. **Use smaller quantization:** Download a more quantized model (Q4_0 < Q5_K < Q8_0 < F16).
@@ -225,7 +251,7 @@ llm = LLM("model.gguf", config=config)
    ```python
    from inferna.llama.llama_cpp import GGUFContext
    ctx = GGUFContext.from_file("model.gguf")
-   print(ctx.get_val_str("general.architecture"))
+   print(ctx.get_value("general.architecture"))
    ```
 
 ### Chat Format Issues
@@ -338,8 +364,8 @@ Inferna automatically discovers CUDA DLL paths when built with `GGML_CUDA=1`, bu
 3. **Verify the build detected CUDA:**
 
    ```python
-   from inferna import _backend
-   print(_backend.cuda)  # Should be True
+   from inferna._internal import build_config
+   print(build_config.backend_enabled("cuda"))  # Should be True
    ```
 
    If `False`, the package was not built with CUDA support. Rebuild with `GGML_CUDA=1`.
@@ -377,7 +403,7 @@ Inferna automatically discovers CUDA DLL paths when built with `GGML_CUDA=1`, bu
 **Solution:** Restrict ggml-vulkan to the discrete GPU with `GGML_VK_VISIBLE_DEVICES` (same semantics as `CUDA_VISIBLE_DEVICES`):
 
 ```bash
-# Find the right index — ggml-vulkan prints devices at init
+# Find the right index: ggml-vulkan prints devices at init
 GGML_VK_VISIBLE_DEVICES=1 uv run inferna info
 ```
 
@@ -421,6 +447,30 @@ async def parallel_generation():
         results = await asyncio.gather(task1, task2)
 ```
 
+## Threading Issues
+
+### `RuntimeError` when two threads use one object
+
+**Cause:** inferna raises `RuntimeError` when a second thread calls an object during a native call. This applies to:
+
+- `core.Session`, `AsyncSession`, `core.Embedder` and `core.Transcriber` ("is in use by another call")
+- `LlamaContext`, `LlamaSampler`, `LlamaBatch`, `LlamaBatchExt` and the `Mtmd*` objects
+- a callback, such as a custom sampler's `apply()`, that calls back into its own object
+
+**Solution:** Use one context or `Session` per thread. Share the `Model` (or `LlamaModel`) across threads. See [Threading](threading.md) and [docs/dev/runtime-guard.md](dev/runtime-guard.md).
+
+## Server Issues
+
+### `FileNotFoundError: Could not find llama-server binary on PATH`
+
+**Cause:** Wheels do not ship `llama-server`. `LlamaServer` searches the source tree's build directories, then `PATH`.
+
+**Solution:** Do one of:
+
+- Build it from the source tree with `make llama-server`.
+- Put an upstream `llama-server` on `PATH`.
+- Pass `LlamaServer(config, server_binary="/path/to/llama-server")`.
+
 ## Whisper Issues
 
 ### "Invalid audio format"
@@ -454,17 +504,20 @@ def prepare_audio(samples, sample_rate):
 
 ## Stable Diffusion Issues
 
-### "Module not available"
+### "inferna was built without stable-diffusion.cpp"
 
-**Cause:** Built without Stable Diffusion support.
+**Symptom:** `ImportError: inferna was built without stable-diffusion.cpp; rebuild with WITH_STABLEDIFFUSION=1`
 
-**Solution:**
+**Cause:** The build ran with `WITH_STABLEDIFFUSION=0`. SD is built by default.
+
+**Solution:** Unset the flag and rebuild:
 
 ```bash
-# Rebuild with SD support
-WITH_STABLEDIFFUSION=1 make reset
-WITH_STABLEDIFFUSION=1 make build
+unset WITH_STABLEDIFFUSION
+make build
 ```
+
+Whisper works the same way. `ImportError: inferna was built without whisper.cpp; rebuild with WITH_WHISPER=1` means the build ran with `WITH_WHISPER=0`.
 
 ### Images are Blank or Corrupted
 

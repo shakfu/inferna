@@ -4,11 +4,11 @@ This guide covers installing inferna on different platforms.
 
 ## Requirements
 
-- Python 3.12 or later
+- Python 3.12 or later, or free-threaded CPython 3.13t or 3.14t
 
 - C++ compiler (clang or gcc)
 
-- CMake 3.21+
+- CMake 3.26+
 
 - Git
 
@@ -41,7 +41,7 @@ pip install inferna
 
 ### GPU-Accelerated Variants
 
-GPU variants are available on PyPI as separate packages (dynamically linked, Linux x86_64 only):
+GPU variants are available on PyPI as separate packages (dynamically linked, Linux x86_64):
 
 ```bash
 pip install inferna-cuda12   # NVIDIA GPU (CUDA 12.4)
@@ -51,6 +51,14 @@ pip install inferna-vulkan   # Cross-platform GPU (Vulkan)
 ```
 
 All GPU variants install the same `inferna` Python package -- only the compiled backend differs. Install one at a time (they replace each other). GPU variants require the corresponding driver/runtime installed on your system.
+
+### Wheel formats
+
+- PyPI: one `cp312-abi3` wheel per platform. It imports on Python 3.12 and later with the GIL.
+- GitHub release only: free-threaded `cp313t` and `cp314t` wheels for CPU (Linux, Windows), Metal (macOS arm64) and CUDA 12.4 (Linux).
+- GitHub release only: Windows CUDA 12.4 and Vulkan wheels.
+
+See [README: Python version and wheels](https://github.com/shakfu/inferna#python-version-and-wheels).
 
 You can verify which backend is active after installation:
 
@@ -65,7 +73,7 @@ inferna info
 git clone https://github.com/shakfu/inferna.git
 cd inferna
 
-# Build everything (downloads llama.cpp, whisper.cpp, builds inferna)
+# Build everything (llama.cpp, whisper.cpp, stable-diffusion.cpp, then inferna)
 make
 
 # Download a test model
@@ -112,31 +120,26 @@ See [Building with Different Backends](build_backends.md) for detailed GPU setup
 
 ### Optional Components
 
-**Stable Diffusion support:**
+Whisper and Stable Diffusion are built by default. Set the flag to `0` to leave one out:
 
 ```bash
-WITH_STABLEDIFFUSION=1 make build
+WITH_WHISPER=0 make build
+WITH_STABLEDIFFUSION=0 make build
 ```
 
-SD shares llama.cpp's ggml. See [Stable Diffusion ggml selection](build_backends.md#stable-diffusion-ggml-selection).
-
-**Whisper support** (included by default):
-
-```bash
-make build  # Whisper is built automatically
-```
+Importing a module left out raises `ImportError` naming the flag. SD shares llama.cpp's ggml. See [Stable Diffusion ggml selection](build_backends.md#stable-diffusion-ggml-selection).
 
 ## Build System
 
 Inferna uses **scikit-build-core** with CMake for building the nanobind extension. The build process:
 
-1. **Dependencies**: `make` downloads and builds llama.cpp, whisper.cpp (and optionally stable-diffusion.cpp)
+1. **Dependencies**: `make` downloads and builds llama.cpp, whisper.cpp and stable-diffusion.cpp
 
 2. **nanobind compilation**: CMake compiles the bindings in `src/inferna/_native/` into one extension, `inferna._native`
 
 3. **Extension linking**: the extension links the static libraries and one copy of ggml
 
-4. **Installation**: Extensions are installed in editable mode
+4. **Installation**: The extension is installed in editable mode
 
 ### Build Commands
 
@@ -145,24 +148,29 @@ Inferna uses **scikit-build-core** with CMake for building the nanobind extensio
 | `make` | Full build (dependencies + editable install) |
 | `make build-<backend>` | Static build for a specific backend (e.g. `build-cuda`) |
 | `make build-<backend>-dynamic` | Dynamic build for a specific backend (e.g. `build-cuda-dynamic`) |
-| `make wheel` | Build wheel for distribution |
+| `make wheel` | Version-specific wheel in `dist/` |
+| `make wheel-abi3` | `cp312-abi3` wheel in `dist/`, the format published to PyPI |
 | `make wheel-<backend>` | Static wheel for a specific backend |
 | `make wheel-<backend>-dynamic` | Dynamic wheel for a specific backend |
 | `make clean` | Remove build artifacts and dynamic libs |
 | `make reset` | Full reset including thirdparty and .venv |
 | `make remake` | Clean rebuild with tests |
 | `make leaks` | RSS-growth memory leak detection |
+| `make stubs` | Regenerate type stubs for `inferna._native` from the installed build |
+| `make check-stubs` | Fail if the checked-in stubs differ from the build |
+| `make test-ft` | Run the test suite on free-threaded CPython 3.14t |
+| `make dev-abi3` | Editable install built against the stable ABI |
 
 ### Wheel Distribution
 
 To build a distributable wheel:
 
 ```bash
-make wheel
-# Creates wheel in dist/
+make wheel-abi3   # cp312-abi3 wheel in dist/, for Python 3.12+
+make wheel        # wheel for the current Python version only
 ```
 
-The wheel includes all compiled extensions and can be installed on systems with matching platform/Python version.
+Either wheel installs only on the platform it was built for.
 
 ## Installing Models
 

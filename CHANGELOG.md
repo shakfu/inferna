@@ -39,7 +39,7 @@ Phases 1 to 8 of [docs/dev/inferna-restructured.md](docs/dev/inferna-restructure
 
 - **Chat templates render with llama.cpp's `common` library, the renderer `llama-server` uses.** It replaces the vendored jinja2 and markupsafe, which are removed. `LlamaModel` and `core.Model` gain `apply_chat_template` and `tts_prompt`, and `inferna.core` gains `render_template` and `TemplateError`. `LLM`, `Chat`, TTS and decision models use them. Each template compiles once. Visible changes:
   - The template's leading BOS is dropped, because tokenizing adds one. Llama 3 chat prompts were decoded with two BOS tokens.
-  - `enable_thinking` defaults to true, as in `llama-server`. Before, the variable was unset, so each template chose: Qwen3 thought, Gemma 4 did not. Pass `enable_thinking=False` to turn it off.
+  - `enable_thinking` defaults to true, as in `llama-server`. Before, the variable was unset, so each template chose: Qwen3 thought, Gemma 4 did not. Pass `enable_thinking=False` to `LLM.chat`, `AsyncLLM.chat`, `chat()`, `chat_async()` or `apply_chat_template()` to turn it off.
   - LFM2.5's template, which jinja2 could not parse, renders. `tts_prompt` defines `tts_norm_scan` and `tts_norm_sub` for "tts" templates; the jinja2 path did not.
 
   The static build links `libllama-common.a`; dynamic builds link the `libllama-common` shipped in llama.cpp releases.
@@ -146,6 +146,8 @@ Phases 1 to 8 of [docs/dev/inferna-restructured.md](docs/dev/inferna-restructure
 
 - **`LlamaBatch` embedding mode.** `embd` now defaults to 0, and any other value raises `ValueError`. The mode had no way to fill its embedding array; use `LlamaBatchExt.add_embd`.
 
+- **`--use-jinja` in `python -m inferna.llama.cli`.** It was parsed and never read; templates always render with llama.cpp's jinja engine.
+
 - **`inferna sd` flags that did nothing.** `--skip-layer-start`, `--skip-layer-end`, `--guidance` and `--img-cfg-scale` were parsed and never used.
 
 ### Changed
@@ -168,6 +170,14 @@ Phases 1 to 8 of [docs/dev/inferna-restructured.md](docs/dev/inferna-restructure
 - **`Embedder` moved to `inferna.embedder`**, with `EmbeddingResult`, `CacheInfo` and `PoolingType`. It was `inferna.rag.Embedder`. `inferna embed` is unchanged.
 
 - **CUDA wheels target `75-real;80-virtual` instead of `75`.** Ampere and newer GPUs JIT-compiled `compute_75` PTX, which compiles out ggml's Ampere+ kernels. Prompt processing with flash attention at 4096 context is 12-25% faster on an RTX 4060; Turing keeps native SASS. cyllama's wheels shrank by about 2.5 MB. Benchmarks and rejected options: cyllama's [docs/dev/cuda-wheel.md](https://github.com/shakfu/cyllama/blob/main/docs/dev/cuda-wheel.md).
+
+- **Docs describe the restructured package.** `README.md` and `docs/` cover `inferna.core`, free-threading and memoryview returns, and drop examples that no longer ran (`estimate_gpu_layers` arguments, `text_to_image(...)[0]`, `NgramCache.from_file`, `_internal/backend.py`). `cancelling.md`, `context_caching.md` and `threading.md` are rewritten for the C++ session; the architecture diagram drops the Cython layer.
+
+- **GPU wheel dispatch builds Windows by default.** `cuda_windows` and `vulkan_windows` in `build-gpu-wheels-abi3.yml` now default to `true`, matching cyllama. A default dispatch previously skipped both, so its wheel set differed from a tag push.
+
+- **GPU release is gated, as in cyllama.** `build-gpu-wheels-abi3.yml` fails a tag that disagrees with `pyproject.toml` before building, re-enables `_gpu-smoke.yml`, and publishes only when the smoke test did not fail. Static builds no longer publish: their wheels share the dynamic wheels' filenames, so `--clobber` replaced the release assets. `collect` fails when no wheel was built, which previously published an empty release. `build-gpu-wheels-ft.yml` gets the same tag check and dynamic-only publish.
+
+- **GPU smoke test link-checks Windows wheels.** `_gpu-smoke.yml` loads every bundled `ggml-*.dll` on the Windows legs, after installing the CUDA runtime the wheel excludes. Ported from cyllama. The packaging-only checks could not catch a plugin whose bundled dependencies fail to resolve (the 0.6.1 `ggml-base.dll` bug).
 
 ## [1.0.0a0]
 

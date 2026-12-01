@@ -953,7 +953,9 @@ def test_lang_auto_detect(on_state):
     ctx = wh.WhisperContext(str(MULTILINGUAL_MODEL))
     p = wh.WhisperState(ctx) if on_state else ctx
     p.pcm_to_mel(samples, 4)
-    lang_id, probs = p.lang_auto_detect(0, 4)
+    lang_id, view = p.lang_auto_detect(0, 4)
+    assert isinstance(view, memoryview) and view.format == "f"
+    probs = np.asarray(view)
     assert wh.lang_str(lang_id) == "en"
     assert probs.shape == (wh.lang_max_id() + 1,)
     assert int(np.argmax(probs)) == lang_id
@@ -978,8 +980,10 @@ class TestVadContext:
     def test_segments(self, vad, sample_audio_path):
         samples, _ = load_wav_file(sample_audio_path)
         vad.detect_speech(samples)
-        probs = vad.probs()
-        assert probs.dtype == np.float32 and len(probs) > 0
+        view = vad.probs()
+        assert isinstance(view, memoryview) and view.format == "f"
+        probs = np.asarray(view)
+        assert len(probs) > 0
         assert 0 <= probs.min() and probs.max() <= 1
         segments = vad.segments_from_probs()
         assert segments == vad.segments_from_samples(samples)
@@ -1014,10 +1018,10 @@ class TestVadContext:
         samples, _ = load_wav_file(sample_audio_path)
         half = len(samples) // 2
         vad.detect_speech(samples[half:])
-        fresh = vad.probs()
+        fresh = np.asarray(vad.probs())
         vad.detect_speech(samples[:half])
         vad.detect_speech(samples[half:], reset=False)
-        carried = vad.probs()
+        carried = np.asarray(vad.probs())
         assert carried.shape == fresh.shape
         assert np.abs(carried - fresh).max() > 0.1
         vad.reset_state()

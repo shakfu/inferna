@@ -127,35 +127,48 @@ inferna transcribe -m models/ggml-base.en.bin -f audio.wav -osrt -o output
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
 | `-f, --file` | string | | Input audio file (repeatable) |
-| `-o, --output` | string | | Output file path (repeatable) |
-| `-m, --model` | string | | Path to whisper model |
-| `-t, --threads` | int | (auto) | Number of threads |
-| `-p, --processors` | int | (auto) | Number of processors |
+| `-o, -of, --output, --output-file` | string | | Output base name for the matching `-f` (repeatable); each format adds its suffix |
+| `-m, --model` | string | models/ggml-base.en.bin | Path to whisper model |
+| `-t, --threads` | int | physical cores | Number of threads |
+| `-p, --processors` | int | 1 | Unsupported: warns and is ignored |
 | `-l, --language` | string | en | Language code (or `auto`) |
 | `-tr, --translate` | flag | | Translate to English |
 | `-dl, --detect-language` | flag | | Detect language |
+
+Without `-o`, outputs are `<input stem>.<ext>` in the working directory. Two inputs with the same stem are an error unless each has an `-o`.
 
 **Timing**:
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
 | `-ot, --offset-t` | int | 0 | Time offset in milliseconds |
-| `-on, --offset-n` | int | 0 | Segment offset |
-| `-d, --duration` | int | 0 | Duration in milliseconds |
+| `-on, --offset-n` | int | 0 | Unsupported: warns and is ignored |
+| `-d, --duration` | int | 0 | Duration in milliseconds (0 = all) |
 | `-mc, --max-context` | int | -1 | Maximum context |
 | `-ml, --max-len` | int | 0 | Maximum segment length |
+
+`-d` uses whisper's `duration_ms`, which still decodes the whole first 30 s window. For an exact cut, use `core.Transcriber.transcribe(duration=...)` (see [whisper.md](whisper.md#coretranscriber)).
 
 **Sampling**:
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
 | `-bo, --best-of` | int | 5 | Best of N samples |
-| `-bs, --beam-size` | int | 5 | Beam search size |
+| `-bs, --beam-size` | int | 5 | Beam search size; above 1 selects beam search, so the default is beam search |
 | `-wt, --word-thold` | float | 0.01 | Word probability threshold |
 | `-et, --entropy-thold` | float | 2.40 | Entropy threshold |
 | `-lpt, --logprob-thold` | float | -1.00 | Log probability threshold |
 | `-tp, --temperature` | float | 0.0 | Temperature |
 | `-tpi, --temperature-inc` | float | 0.2 | Temperature increment |
+| `-nth, --no-speech-thold` | float | 0.6 | No-speech threshold |
+| `-nf, --no-fallback` | flag | | Disable temperature fallback |
+| `-ac, --audio-ctx` | int | 0 | Audio context size (0 = all) |
+| `-sow, --split-on-word` | flag | | Split on word rather than token |
+| `-tdrz, --tinydiarize` | flag | | Enable tinydiarize (needs a tdrz model) |
+| `-sns, --suppress-nst` | flag | | Suppress non-speech tokens |
+| `-debug, --debug-mode` | flag | | Enable debug mode |
+| `--prompt` | string | | Initial prompt |
+| `--suppress-regex` | string | | Regular expression of tokens to suppress |
 
 **Output formats** (flags, all off by default):
 
@@ -164,7 +177,7 @@ inferna transcribe -m models/ggml-base.en.bin -f audio.wav -osrt -o output
 | `-otxt, --output-txt` | Plain text |
 | `-ovtt, --output-vtt` | WebVTT |
 | `-osrt, --output-srt` | SRT subtitles |
-| `-owts, --output-wts` | Word timestamps |
+| `-owts, --output-wts, --output-words` | Unsupported: warns and is ignored |
 | `-ocsv, --output-csv` | CSV |
 | `-oj, --output-json` | JSON |
 | `-ojf, --output-json-full` | Full JSON |
@@ -176,7 +189,7 @@ inferna transcribe -m models/ggml-base.en.bin -f audio.wav -osrt -o output
 |------|-------------|
 | `-np, --no-prints` | Suppress output |
 | `-ps, --print-special` | Print special tokens |
-| `-pc, --print-colors` | Colorized output |
+| `-pc, --print-colors` | Unsupported: warns and is ignored |
 | `-pp, --print-progress` | Show progress |
 | `-nt, --no-timestamps` | Omit timestamps |
 | `-ng, --no-gpu` | Disable GPU |
@@ -213,7 +226,7 @@ inferna tts -m models/Qwen3-TTS-12Hz-1.7B-Base-Q8_0.gguf -mm models/mmproj-Qwen3
 | `-ngl, --n-gpu-layers` | int | -1 | GPU layers to offload (-1 = all) |
 | `-n, --n-predict` | int | 4096 (`-mm`: 512) | Max tokens, or audio frames with `-mm` |
 | `--speaker-file` | string | | OuteTTS: speaker profile JSON; `-mm`: reference audio for voice cloning |
-| `--lang` | string | en | `-mm` only: language code (Qwen3-TTS, LFM3-Audio) |
+| `--lang` | string | (template default) | `-mm` only: language code (Qwen3-TTS, LFM3-Audio) |
 | `--voice` | string | first | `-mm` only: predefined voice name; exclusive with `--speaker-file` |
 | `--use-guide-tokens` | flag | (on) | Use guide tokens (prevents hallucinations) |
 | `--no-guide-tokens` | flag | | Disable guide tokens |
@@ -279,7 +292,7 @@ inferna sd video -m models/wan.gguf -p "a cat walking" --video-frames 16 --fps 2
 
 ### Common Model Options
 
-All generation subcommands (`txt2img`, `img2img`, `inpaint`, `controlnet`) share:
+All generation subcommands (`txt2img`, `img2img`, `inpaint`, `controlnet`, `video`) share:
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
@@ -295,8 +308,11 @@ All generation subcommands (`txt2img`, `img2img`, `inpaint`, `controlnet`) share
 | `--llm` | string | | Path to LLM text encoder |
 | `--llm-vision` | string | | Path to LLM vision encoder |
 | `--tensor-type-rules` | string | | Tensor type rules |
+| `--tokenizer` | string | | `tokenizer.json` path, or `main=FILE,clip-l=FILE,clip-g=FILE`; required for PiD and Lens |
 
 ### Common Generation Options
+
+`video` defines its own `-p`, `-n`, `-o`, `-W`, `-H`, `--steps`, `--cfg-scale` and `-s`, with a 512 width and height default. It has no `-b` or `--clip-skip`.
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
@@ -340,12 +356,14 @@ All generation subcommands (`txt2img`, `img2img`, `inpaint`, `controlnet`) share
 | `--end-img` | string | | Path to end image (for flf2v) |
 | `--moe-boundary` | float | 0.875 | MoE boundary for Wan2.2 |
 
+`video` takes the sampler, memory and misc options. It takes no guidance, VAE tiling or preview options.
+
 ### Sampler Options
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
-| `--sampler` | string | | Method: `euler`, `euler_a`, `heun`, `dpm2`, `dpm++2s_a`, `dpm++2m`, `dpm++2mv2`, `ipndm`, `ipndm_v`, `lcm`, `tcd`, `er_sde` |
-| `--scheduler` | string | | Schedule: `discrete`, `karras`, `exponential`, `ays`, `gits` |
+| `--sampler` | string | | Method, by sd.cpp name (`euler`, `euler_a`, `dpm++2m`, `lcm`, ...) or enum name (`DPMPP2M`); `inferna sd info` lists all |
+| `--scheduler` | string | | Schedule, named the same two ways (`discrete`, `karras`, `exponential`, ...) |
 | `--eta` | float | inf | Eta for samplers (inf = auto-resolve per method) |
 | `--rng` | choice | | RNG type: `std_default`, `cuda`, `cpu` |
 | `--sampler-rng` | choice | | Sampler RNG type |
@@ -366,6 +384,10 @@ All generation subcommands (`txt2img`, `img2img`, `inpaint`, `controlnet`) share
 | `--clip-on-cpu` | flag | | Keep CLIP on CPU |
 | `--vae-on-cpu` | flag | | Keep VAE on CPU |
 | `--control-net-cpu` | flag | | Keep ControlNet on CPU |
+| `--params-backend` | string | | Where module weights live, e.g. `"te=cpu"`, `"*=cpu,vae=cuda0"`; computation stays on the GPU. `--offload-to-cpu` is `"*=cpu"` |
+| `--auto-fit` | choice | (upstream: on) | `on` or `off`; places modules by free memory. `--offload-to-cpu` or `--params-backend` turns it off |
+| `--disable-prefetch` | flag | | Disable async prefetch of the next segment's weights |
+| `--disable-segmented-compute` | flag | | Force monolithic graphs |
 | `--diffusion-fa` | flag | | Flash attention in diffusion model |
 | `--diffusion-conv-direct` | flag | | Direct convolution in diffusion |
 | `--vae-conv-direct` | flag | | Direct convolution in VAE |
@@ -393,10 +415,7 @@ All generation subcommands (`txt2img`, `img2img`, `inpaint`, `controlnet`) share
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
 | `--lora-apply-mode` | choice | | LoRA mode: `auto`, `immediately`, `at_runtime` |
-| `--flow-shift` | float | | Flow shift for SD3.x/Wan models |
-| `--chroma-disable-dit-mask` | flag | | Disable DiT mask for Chroma |
-| `--chroma-enable-t5-mask` | flag | | Enable T5 mask for Chroma |
-| `--chroma-t5-mask-pad` | int | | T5 mask pad for Chroma |
+| `--flow-shift` | float | (auto) | Flow shift for SD3.x/Wan models; applies to `video` too |
 | `-v, --verbose` | flag | | Verbose output |
 | `--progress` | flag | | Show progress bar |
 
@@ -598,7 +617,6 @@ python -m inferna.llama.cli -m models/llama.gguf -i      # interactive mode
 | `--single-turn` | flag | | Single-turn conversation |
 | `--chat-template` | string | | Chat template name |
 | `--sys, --system-prompt` | string | | System prompt |
-| `--use-jinja` | flag | | Use Jinja2 for chat templates |
 | `-r, --reverse-prompt` | string | | Stop at this string, return control |
 | `--in-prefix` | string | | Prefix for user inputs |
 | `--in-suffix` | string | | Suffix for user inputs |

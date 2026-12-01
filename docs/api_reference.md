@@ -1,6 +1,6 @@
 # Inferna API Reference
 
-**Version**: 0.6.0 **Date**: September 2026
+**Version**: 1.0.0a0 **Date**: 2026-12-01
 
 Complete API reference for inferna, a high-performance Python library for LLM inference built on llama.cpp.
 
@@ -10,19 +10,27 @@ Complete API reference for inferna, a high-performance Python library for LLM in
 
 2. [Async API](#async-api)
 
-3. [Memory Utilities](#memory-utilities)
+3. [Embeddings and Batching](#embeddings-and-batching)
 
-4. [Core llama.cpp API](#core-llamacpp-api)
+4. [Model and Session API (`inferna.core`)](#model-and-session-api-infernacore)
 
-5. [Advanced Features](#advanced-features)
+5. [Memory Utilities](#memory-utilities)
 
-6. [Server Implementations](#server-implementations)
+6. [Core llama.cpp API](#core-llamacpp-api)
 
-7. [Multimodal Support](#multimodal-support)
+7. [Advanced Features](#advanced-features)
 
-8. [Whisper Integration](#whisper-integration)
+8. [llama-server and Decision Models](#llama-server-and-decision-models)
 
-9. [Stable Diffusion Integration](#stable-diffusion-integration)
+9. [Multimodal Support](#multimodal-support)
+
+10. [Whisper Integration](#whisper-integration)
+
+11. [Stable Diffusion Integration](#stable-diffusion-integration)
+
+12. [Package Layout and Threading](#package-layout-and-threading)
+
+13. [Error Handling](#error-handling)
 
 ---
 
@@ -40,6 +48,7 @@ def complete(
     model_path: str,
     config: Optional[GenerationConfig] = None,
     stream: bool = False,
+    verbose: bool = False,
     **kwargs
 ) -> Response | Iterator[str]
 ```
@@ -53,6 +62,8 @@ def complete(
 - `config` (GenerationConfig, optional): Generation configuration object
 
 - `stream` (bool): If True, return iterator of text chunks
+
+- `verbose` (bool): Keep llama.cpp logging
 
 - `**kwargs`: Override config parameters (temperature, max_tokens, etc.)
 
@@ -91,9 +102,11 @@ def chat(
     model_path: str,
     config: Optional[GenerationConfig] = None,
     stream: bool = False,
+    verbose: bool = False,
     template: Optional[str] = None,
+    enable_thinking: bool = True,
     **kwargs
-) -> str | Iterator[str]
+) -> Response | Iterator[str]
 ```
 
 **Parameters:**
@@ -106,7 +119,11 @@ def chat(
 
 - `stream` (bool): Enable streaming output
 
-- `template` (str, optional): Chat template name to use. If None, uses model's default.
+- `verbose` (bool): Keep llama.cpp logging
+
+- `template` (str, optional): Chat template name or Jinja source. If None, uses model's default.
+
+- `enable_thinking` (bool): False turns reasoning off in templates that read the variable (Qwen3, ...). Default True, as in `llama-server`.
 
 - `**kwargs`: Override config parameters
 
@@ -145,8 +162,11 @@ def apply_chat_template(
     template: Optional[str] = None,
     add_generation_prompt: bool = True,
     verbose: bool = False,
+    enable_thinking: bool = True,
 ) -> str
 ```
+
+The template renders with llama.cpp's `common` library, the renderer `llama-server` uses. The model loads with `vocab_only`, so no weights are read.
 
 **Parameters:**
 
@@ -160,9 +180,11 @@ def apply_chat_template(
 
 - `verbose` (bool): Enable detailed logging
 
+- `enable_thinking` (bool): False turns reasoning off in templates that read the variable (default: True)
+
 **Returns:**
 
-- `str`: Formatted prompt string
+- `str`: Formatted prompt string. The template's leading BOS is dropped, because tokenizing adds one.
 
 **Supported Templates:**
 
@@ -190,7 +212,7 @@ messages = [
 
 prompt = apply_chat_template(messages, "models/llama.gguf")
 print(prompt)
-# <|begin_of_text|><|start_header_id|>system<|end_header_id|>
+# <|start_header_id|>system<|end_header_id|>
 # You are helpful.<|eot_id|><|start_header_id|>user<|end_header_id|>
 # Hello!<|eot_id|><|start_header_id|>assistant<|end_header_id|>
 ```
@@ -229,6 +251,23 @@ print(template)  # Shows the Jinja-style template
 
 ---
 
+### `simple()`
+
+Educational example of the raw llama.cpp loop: load, tokenize, decode, sample and print. Returns True on success.
+
+```python
+def simple(
+    model_path: str,
+    prompt: str,
+    ngl: int = -1,  # all layers
+    n_predict: int = 32,
+    n_ctx: Optional[int] = None,
+    verbose: bool = False,
+) -> bool
+```
+
+---
+
 ### `Response` Class
 
 Structured response object returned by generation functions.
@@ -250,9 +289,13 @@ class Response:
 
 - `stats` (GenerationStats, optional): Statistics including timing and token counts
 
-- `finish_reason` (str): Reason for completion ("stop", "length", etc.)
+- `finish_reason` (str): `"stop"`, `"length"` or `"cancelled"`
 
 - `model` (str): Path to the model used
+
+- `parsed`: Validator output when the call passed `response_format=`; None if the text does not parse
+
+- `logprobs` (List[TokenLogprob], optional): One entry per generated token when the call passed `logprobs=True`
 
 **String Compatibility:**
 
@@ -312,26 +355,9 @@ json_str = response.to_json(indent=2)
 
 ---
 
-### `GenerationStats` Class
-
-Statistics from a generation run.
-
-```python
-@dataclass
-class GenerationStats:
-    prompt_tokens: int       # Number of tokens in prompt
-    generated_tokens: int    # Number of tokens generated
-    total_time: float        # Total generation time (seconds)
-    tokens_per_second: float # Generation speed
-    prompt_time: float       # Time for prompt processing
-    generation_time: float   # Time for token generation
-```
-
----
-
 ### `LLM` Class
 
-Reusable generator with model caching for improved performance.
+Reusable generator. It holds one `core.Model` and creates a `core.Session` on demand. The session is sized to `config.n_ctx`, or to prompt plus `max_tokens` when that is None. A follow-up prompt that shares a prefix with the previous one reuses its KV cache.
 
 ```python
 class LLM:
@@ -339,7 +365,8 @@ class LLM:
         self,
         model_path: str,
         config: Optional[GenerationConfig] = None,
-        verbose: bool = False
+        verbose: bool = False,
+        **kwargs
     )
 ```
 
@@ -349,7 +376,17 @@ class LLM:
 
 - `config` (GenerationConfig, optional): Default generation configuration
 
-- `verbose` (bool): Print detailed information during generation
+- `verbose` (bool): Print detailed information and keep llama.cpp logging
+
+- `**kwargs`: Field overrides on a copy of `config`, e.g. `LLM(path, temperature=0.9)`. Unknown names raise `TypeError`.
+
+**Attributes:**
+
+- `model` (`core.Model`): The loaded model. There is no `LLM.vocab`; use `llm.model.tokenize` and `llm.model.detokenize`.
+
+- `config` (GenerationConfig), `model_path` (str)
+
+**Threading:** one caller at a time. A concurrent call from another thread raises `RuntimeError`. Use one `LLM` per thread, or share one `core.Model` between per-thread `core.Session` objects.
 
 **Methods:**
 
@@ -363,7 +400,10 @@ def __call__(
     prompt: str,
     config: Optional[GenerationConfig] = None,
     stream: bool = False,
-    on_token: Optional[Callable[[str], None]] = None
+    on_token: Optional[Callable[[str], None]] = None,
+    response_format: Optional[Any] = None,
+    logprobs: bool = False,
+    top_logprobs: int = 0,
 ) -> Response | Iterator[str]
 ```
 
@@ -375,13 +415,29 @@ def __call__(
 
 - `stream` (bool): Enable streaming
 
-- `on_token` (Callable, optional): Callback for each token
+- `on_token` (Callable, optional): Callback for each chunk
+
+- `response_format`: `{"type": "json_object"}`, `{"type": "json_schema", "schema": <dict | BaseModel>}` or a pydantic `BaseModel` subclass. Generation is grammar-constrained; the parsed value goes to `Response.parsed`.
+
+- `logprobs` (bool): Attach one `TokenLogprob` per generated token. The value is the log-softmax of the raw logits, before any sampler transform.
+
+- `top_logprobs` (int): When > 0, also attach the top-K alternatives. Implies `logprobs=True`.
 
 **Returns:**
 
 - `Response`: Response object with text and stats (if stream=False)
 
-- `Iterator[str]`: Iterator of text chunks (if stream=True)
+- `Iterator[str]`: Iterator of text chunks (if stream=True). Dropping it early stops generation.
+
+**Raises:** `NotImplementedError` for `stream=True` with `logprobs` or `top_logprobs`; `ValueError` for `top_logprobs < 0`.
+
+#### `generate_with_stats()`
+
+```python
+def generate_with_stats(self, prompt: str, config: Optional[GenerationConfig] = None) -> Response
+```
+
+Same as `__call__` without streaming. Statistics are on `Response.stats`.
 
 #### `chat()`
 
@@ -393,8 +449,9 @@ def chat(
     messages: List[Dict[str, str]],
     config: Optional[GenerationConfig] = None,
     stream: bool = False,
-    template: Optional[str] = None
-) -> str | Iterator[str]
+    template: Optional[str] = None,
+    enable_thinking: bool = True,
+) -> Response | Iterator[str]
 ```
 
 **Parameters:**
@@ -405,7 +462,9 @@ def chat(
 
 - `stream` (bool): Enable streaming
 
-- `template` (str, optional): Chat template name to use
+- `template` (str, optional): Chat template name ("llama3", "chatml", ...) or Jinja source
+
+- `enable_thinking` (bool): False turns reasoning off in templates that read the variable (default: True)
 
 #### `get_chat_template()`
 
@@ -417,6 +476,22 @@ def get_chat_template(
     template_name: Optional[str] = None
 ) -> str
 ```
+
+#### Other methods
+
+| Method | Description |
+|--------|-------------|
+| `embed(text, pooling="mean", normalize=True)` | Embed a string or a list of strings with a `core.Embedder`. Returns `list[float]` per text. `pooling` is `"mean"`, `"cls"` or `"last"` |
+| `load_lora(path, scale=1.0)` | Load and apply a LoRA adapter; returns a `core.LoraAdapter`. Raises `FileNotFoundError` or `ValueError` |
+| `unload_lora(adapter)` | Remove an adapter; `ValueError` if it is not applied |
+| `clear_loras()`, `list_loras()` | Remove all adapters; copy of the `(adapter, scale)` list |
+| `cancel()` | Stop a generation from any thread. It returns with `finish_reason="cancelled"` |
+| `cancel_requested` | Property: `cancel()` was called and not yet cleared |
+| `install_sigint_handler()` | Main thread only. SIGINT calls `cancel()`; the returned handle restores the old handler on `__exit__` or `restore()` |
+| `reset_context()` | Drop the session; the next generation starts with an empty KV cache |
+| `close()` | Free the session, embedder and LoRA list. The model stays loaded; the next call creates a new session |
+
+`LLM` is a context manager; `__exit__` calls `close()`. The LoRA list survives `reset_context()`.
 
 **Example:**
 
@@ -433,9 +508,9 @@ config = GenerationConfig(temperature=0.9, max_tokens=100)
 response = gen("Tell me a joke", config=config)
 
 # With statistics
-response, stats = gen.generate_with_stats("Question?")
-print(f"Generated {stats.generated_tokens} tokens in {stats.total_time:.2f}s")
-print(f"Speed: {stats.tokens_per_second:.2f} tokens/sec")
+r = gen.generate_with_stats("Question?")
+print(f"Generated {r.stats.generated_tokens} tokens in {r.stats.total_time:.2f}s")
+print(f"Speed: {r.stats.tokens_per_second:.2f} tokens/sec")
 
 # Chat with template
 messages = [{"role": "user", "content": "Hello!"}]
@@ -568,6 +643,8 @@ class GenerationStats:
     generation_time: float = 0.0
 ```
 
+`generated_tokens` counts sampled tokens.
+
 ---
 
 ## Async API
@@ -576,7 +653,7 @@ The async API provides non-blocking generation for use in async applications (Fa
 
 ### `AsyncLLM` Class
 
-Async wrapper around the LLM class for non-blocking text generation.
+asyncio front end for `LLM`. Generation runs in the default executor. An `asyncio.Lock` serializes calls on one instance; use several instances for parallel requests.
 
 ```python
 class AsyncLLM:
@@ -589,21 +666,15 @@ class AsyncLLM:
     )
 ```
 
-**Parameters:**
+**Parameters:** as for `LLM`. `**kwargs` override `config` fields.
 
-- `model_path` (str): Path to GGUF model file
-
-- `config` (GenerationConfig, optional): Generation configuration
-
-- `verbose` (bool): Print detailed information during generation
-
-- `**kwargs`: Generation parameters (temperature, max_tokens, etc.)
+**Properties:** `config` (GenerationConfig), `model_path` (str).
 
 **Methods:**
 
 #### `__call__()` / `generate()`
 
-Generate text asynchronously.
+Generate text asynchronously. `kwargs` override fields of `config`. Cancelling the awaiting task cancels generation.
 
 ```python
 async def __call__(
@@ -611,33 +682,58 @@ async def __call__(
     prompt: str,
     config: Optional[GenerationConfig] = None,
     **kwargs
-) -> str
+) -> Response
 ```
 
 #### `stream()`
 
-Stream generated text chunks asynchronously.
+Stream generated text chunks. `stream` is a plain `def`; it returns an async iterator that also supports `async with` and `aclose()`.
 
 ```python
-async def stream(
+def stream(
     self,
     prompt: str,
     config: Optional[GenerationConfig] = None,
+    timeout: Optional[float] = None,
     **kwargs
 ) -> AsyncIterator[str]
 ```
 
+`timeout` is seconds per chunk; on expiry it raises `asyncio.TimeoutError`. Leaving the loop, cancelling the task or a timeout stops generation and frees the instance.
+
 #### `generate_with_stats()`
 
-Generate text and return statistics.
+Same as `__call__`. Statistics are on `Response.stats`.
 
 ```python
 async def generate_with_stats(
     self,
     prompt: str,
     config: Optional[GenerationConfig] = None
-) -> Tuple[str, GenerationStats]
+) -> Response
 ```
+
+#### `chat()`
+
+```python
+async def chat(
+    self,
+    messages: List[Dict[str, str]],
+    config: Optional[GenerationConfig] = None,
+    template: Optional[str] = None,
+    enable_thinking: bool = True,
+) -> Response
+```
+
+See `LLM.chat()`. There is no streaming variant.
+
+#### Other methods
+
+| Method | Description |
+|--------|-------------|
+| `get_chat_template(template_name=None)` | Synchronous; as `LLM.get_chat_template()` |
+| `await reset_context()` | Drop the session and its KV cache |
+| `await close()` | Release the session and embedder; `async with` calls it |
 
 **Example:**
 
@@ -657,8 +753,8 @@ async def main():
             print(chunk, end="", flush=True)
 
         # With stats
-        text, stats = await llm.generate_with_stats("Question?")
-        print(f"Generated {stats.generated_tokens} tokens")
+        r = await llm.generate_with_stats("Question?")
+        print(f"Generated {r.stats.generated_tokens} tokens")
 
 asyncio.run(main())
 ```
@@ -676,7 +772,7 @@ async def complete_async(
     config: Optional[GenerationConfig] = None,
     verbose: bool = False,
     **kwargs
-) -> str
+) -> Response
 ```
 
 **Example:**
@@ -701,9 +797,12 @@ async def chat_async(
     model_path: str,
     config: Optional[GenerationConfig] = None,
     verbose: bool = False,
+    enable_thinking: bool = True,
     **kwargs
-) -> str
+) -> Response
 ```
+
+It takes no `template` argument; it uses the model's default template.
 
 **Example:**
 
@@ -720,7 +819,7 @@ response = await chat_async(messages, model_path="model.gguf")
 
 ### `stream_complete_async()`
 
-Async streaming completion for one-off use.
+Async streaming completion for one-off use. It is not exported from `inferna`: `from inferna.api import stream_complete_async`.
 
 ```python
 async def stream_complete_async(
@@ -738,6 +837,239 @@ async def stream_complete_async(
 async for chunk in stream_complete_async("Tell me a story", "model.gguf"):
     print(chunk, end="", flush=True)
 ```
+
+---
+
+## Embeddings and Batching
+
+### `inferna.embedder.Embedder`
+
+`inferna.embedder` holds `Embedder`, `EmbeddingResult`, `CacheInfo` and `PoolingType`. `Embedder` runs on `core.Embedder`, which puts several texts in one decode and pools in C++.
+
+```python
+from inferna.embedder import Embedder
+
+class Embedder:
+    def __init__(
+        self,
+        model_path: str,
+        n_ctx: int = 512,
+        n_batch: int = 512,
+        n_gpu_layers: int = -1,
+        pooling: str | PoolingType = "mean",   # "mean", "cls", "last", "none"
+        normalize: bool = True,                 # L2
+        verbose: bool = False,
+        cache_size: int = 0,                    # 0 = no cache
+        cache_max_memory_bytes: int = 0,        # 0 = count-based eviction only
+    )
+```
+
+| Member | Description |
+|--------|-------------|
+| `embed(text)` | One `list[float]`; uses the cache when enabled |
+| `embed_with_info(text)` | `EmbeddingResult(embedding, text, token_count)` |
+| `embed_batch(texts)` | One vector per text, several texts per decode |
+| `embed_documents(documents, show_progress=False)` | `embed_batch` in groups of 10 |
+| `embed_iter(texts)` | Yield one vector at a time |
+| `cache_info()`, `cache_clear()` | `CacheInfo(hits, misses, maxsize, currsize, memory_bytes)`, or None without a cache |
+| `dimension`, `pooling`, `normalize`, `cache_enabled` | Properties |
+| `close()`, context manager | Free the model and context |
+
+`PoolingType` is an `IntEnum`: `NONE`, `MEAN`, `CLS`, `LAST`. `NONE` pools by mean. A text's vector varies slightly with the texts that share its decode (1 - cos about 1e-4), because ggml rounds larger matmuls differently.
+
+### `batch_generate()` and `BatchGenerator`
+
+Decode several prompts together on one `core.Session` with `generate_batch`.
+
+```python
+def batch_generate(
+    prompts: List[str],
+    model_path: str,
+    batch_size: int = 512,
+    n_seq_max: int = 8,
+    config: Optional[GenerationConfig] = None,
+    **kwargs                                   # GenerationConfig overrides
+) -> List[Response]
+
+class BatchGenerator:
+    def __init__(
+        self,
+        model_path: str,
+        batch_size: int = 512,                 # n_batch: tokens per decode
+        n_ctx: int = 2048,                     # shared by all sequences
+        n_gpu_layers: int = -1,
+        n_seq_max: int = 8,
+        verbose: bool = False,
+        use_pooling: bool = False,             # ignored
+    )
+
+    def generate_batch(self, prompts: List[str], config: Optional[GenerationConfig] = None) -> List[Response]
+    def generate_batch_detailed(self, requests: List[BatchRequest], config=None) -> List[BatchResponse]
+```
+
+- Each sequence gets its own sampler, so penalty, grammar and mirostat state stay per prompt.
+
+- `stop_sequences` apply per sequence.
+
+- `finish_reason` is `stop`, `length` or `cancelled` per sequence.
+
+- More prompts than `n_seq_max` raise `ValueError`. So does `n_seq_max` above `batch_size`.
+
+- `BatchGenerator` is a context manager; `close()` frees the model.
+
+`BatchRequest(id, prompt, max_tokens=128, temperature=0.7)` and `BatchResponse(id, prompt, response, tokens_generated, time_taken)` are dataclasses. `generate_batch_detailed` reads only `prompt` from each request; `max_tokens` and `temperature` come from `config`.
+
+```python
+from inferna import BatchGenerator, GenerationConfig
+
+with BatchGenerator("model.gguf", n_seq_max=4) as gen:
+    for r in gen.generate_batch(["2+2?", "3+3?"], GenerationConfig(max_tokens=32)):
+        print(r.text, r.finish_reason)
+```
+
+---
+
+## Model and Session API (`inferna.core`)
+
+`inferna.core` implements the generation loop in C++. `LLM`, `AsyncLLM`, `BatchGenerator` and `Embedder` run on it. `Session.generate` runs without the GIL. It covers prompt-cache reuse, chunked prefill, sampling, stop strings, UTF-8-complete pieces and logprobs. It takes the GIL only to call `on_token`.
+
+```python
+from inferna import core
+
+model = core.Model("model.gguf")
+session = core.Session(model, n_ctx=4096)
+r = session.generate("Hello", max_tokens=64, on_token=print)
+r.text, r.finish_reason
+```
+
+**Threading:**
+
+- A `Model` is immutable after load. Any number of `Session`s on any threads may share it.
+
+- A `Session`, `Embedder` or `Transcriber` serves one caller at a time. A concurrent call raises `RuntimeError` ("in use").
+
+- `cancel()` may be called from any thread.
+
+### `Model`
+
+```python
+Model(path, *, n_gpu_layers=-1, main_gpu=0, split_mode=1, tensor_split=[],
+      use_mmap=True, use_mlock=False, vocab_only=False)
+```
+
+| Member | Description |
+|--------|-------------|
+| `path`, `n_vocab`, `n_ctx_train`, `n_embd`, `n_params`, `size`, `desc` | Properties; `size` is total tensor bytes |
+| `tokenize(text, add_special=True, parse_special=False)` | Token ids |
+| `detokenize(tokens, special=False)` | Text |
+| `is_eog(token)` | End-of-generation check |
+| `chat_template` | Embedded template, or None |
+| `get_default_chat_template()`, `get_default_chat_template_by_name(name)` | Template source, or `''` |
+| `apply_chat_template(messages, *, add_generation_prompt=True, template=None, use_jinja=True, enable_thinking=True, chat_template_kwargs=None)` | Render OpenAI-style messages with llama.cpp's `common` library. `template` is Jinja source or a built-in name. `use_jinja=False` selects `llama_chat_apply_template`'s built-in formats. Raises `ValueError` for malformed messages, `TemplateError` when rendering fails |
+| `tts_prompt(text, language='', voice='')` | The model's "tts" template rendered for `text`, or None |
+| `load_lora(path)` | `LoraAdapter`; apply it with `Session.set_loras` |
+
+### `Session`
+
+```python
+Session(model, *, n_ctx=0, n_batch=2048, n_ubatch=512, n_threads=-1,
+        n_threads_batch=-1, n_seq_max=1)
+```
+
+`n_ctx=0` uses the model's training context. `n_seq_max` bounds `generate_batch`. `n_seq_max` above `n_batch` raises `ValueError`.
+
+| Member | Description |
+|--------|-------------|
+| `generate(prompt, sampling=None, *, max_tokens=512, stop=[], add_special=True, parse_special=True, logprobs=False, top_logprobs=0, on_token=None)` | `GenerateResult`. Reuses the KV of the longest prefix shared with the last call. An exception from `on_token` stops generation and is re-raised |
+| `generate_batch(prompts, sampling=None, *, ...)` | Up to `n_seq_max` prompts, one sequence and one sampler each. Returns one `GenerateResult` per prompt. Clears the prompt cache |
+| `stream(prompt, sampling=None, *, ...)` | Run `generate` on a C++ worker thread; returns a `TokenStream` |
+| `cancel()` | Stop a running call; it returns with `finish_reason="cancelled"` |
+| `reset()` | Clear the KV cache and the prompt cache |
+| `set_loras([(adapter, scale), ...])` | Apply exactly these adapters; `[]` removes all. Clears the prompt cache |
+| `set_threads(n_threads, n_threads_batch)` | Change thread counts |
+| `cached_tokens` | Tokens whose KV the next `generate` can reuse |
+| `model`, `n_ctx`, `n_batch`, `n_threads`, `n_threads_batch`, `is_valid` | Properties |
+| `close()` | Free the context |
+
+### `TokenStream`
+
+Iterator over the pieces of a running `generate`. The `Session` stays in use until the stream ends or closes.
+
+- `close()`, leaving a `with` block or dropping it cancels generation and joins the worker. `close()` is idempotent.
+
+- `result` is the `GenerateResult` once the stream has ended or closed; None before that or after an error.
+
+```python
+with session.stream("Tell me a story", max_tokens=200) as ts:
+    for piece in ts:
+        print(piece, end="")
+print(ts.result.finish_reason)
+```
+
+### `GenerateResult`
+
+| Field | Description |
+|-------|-------------|
+| `text` | Generated text |
+| `finish_reason` | `"stop"`, `"length"` or `"cancelled"` |
+| `tokens` | Generated token ids, end-of-generation excluded |
+| `n_prompt`, `n_cached` | Prompt tokens; those reused from the KV cache |
+| `prompt_ms`, `generate_ms` | Timings |
+| `logprobs` | `(token, piece, logprob, [(token, piece, logprob), ...])` per token, or None unless requested |
+
+### `SamplerOptions`
+
+Mutable sampling settings passed as `sampling=`. Fields: `temperature`, `top_k`, `top_p`, `min_p`, `typical_p`, `typical_min_keep`, `repeat_penalty`, `frequency_penalty`, `presence_penalty`, `penalty_last_n`, `mirostat`, `mirostat_tau`, `mirostat_eta`, `xtc_probability`, `xtc_threshold`, `dynatemp_range`, `dynatemp_exponent`, `seed`, `logit_bias` (list of `(token, bias)`), `grammar` (GBNF or None), `grammar_root`. `temperature=0` is greedy. `mirostat` 1 or 2 replaces top-k/top-p/min-p.
+
+### `LoraAdapter`
+
+Returned by `Model.load_lora`. Properties: `path`, `model`. The model frees it.
+
+### `core.Embedder`
+
+```python
+core.Embedder(model, *, n_ctx=512, n_batch=512, n_threads=-1, pooling="mean", normalize=True)
+```
+
+- `embed(texts, *, return_counts=False)` returns one float32 `memoryview` per text. With `return_counts`, it returns `(vector, n_tokens)` pairs. It runs without the GIL.
+
+- A text longer than `max_tokens` (`min(n_ctx, n_batch)`) is truncated.
+
+- `pooling` is `"mean"`, `"cls"` or `"last"`. Properties: `model`, `n_embd`, `max_tokens`, `is_valid`.
+
+### `Transcriber`
+
+Whisper transcription in one call without the GIL. Needs a build with `WITH_WHISPER=1`.
+
+```python
+from inferna import core
+
+with core.Transcriber("ggml-base.en.bin") as t:
+    r = t.transcribe(samples, language="en", on_segment=print)
+r.text, r.segments[0].start
+```
+
+- `Transcriber(path, *, use_gpu=True, flash_attn=True, gpu_device=0)`
+
+- `transcribe(audio, *, language="en", translate=False, n_threads=-1, beam_size=0, best_of=5, temperature=0.0, fallback=True, prompt=None, no_timestamps=False, token_timestamps=False, max_len=0, split_on_word=False, offset=0.0, duration=None, no_speech_threshold=0.6, suppress_nst=False, on_segment=None)`. `audio` is any 1-D float32 buffer at 16 kHz. `language="auto"` detects it. `beam_size > 1` selects beam search. `offset` and `duration` are seconds and cut the audio before decoding.
+
+- `cancel()` stops a run from another thread; the result has `cancelled=True`.
+
+- `Transcription`: `segments`, `language`, `cancelled`, `text` (joined segments).
+
+- `Segment`: `start`, `end` (seconds), `text`, `no_speech_prob`, `speaker_turn_next`, `tokens` (`(token_id, text, p, start, end)` with `token_timestamps=True`).
+
+### `AsyncSession` and `AsyncTokenStream`
+
+`AsyncSession(session)` adapts a `Session` to asyncio. A concurrent call raises "in use", as `Session` does.
+
+- `stream(prompt, sampling=None, **kwargs)` returns an `AsyncTokenStream`. Each piece is awaited in the default executor. It supports `async for`, `async with`, `aclose()` and `result`.
+
+- `await generate(prompt, sampling=None, *, on_token=None, **kwargs)` returns a `GenerateResult`. `on_token` runs on the loop thread. Cancelling the awaiting task cancels generation.
+
+### `render_template` and `TemplateError`
+
+`render_template(source, variables)` renders a Jinja template with llama.cpp's engine. It raises `TemplateError`, a `RuntimeError` subclass, when rendering fails.
 
 ---
 
@@ -894,6 +1226,9 @@ Other constructors and model queries:
 | `model.n_swa`, `model.is_diffusion` | Sliding-window size (0 without SWA); diffusion model flag |
 | `model.n_cls_out`, `model.cls_label(i)` | Classifier outputs and their labels (`None` if unlabelled) |
 | `adapter.alora_invocation_tokens` | Tokens that activate an aLoRA adapter; empty for a plain LoRA |
+| `model.apply_chat_template(messages, *, add_generation_prompt=True, template=None, use_jinja=True, enable_thinking=True, chat_template_kwargs=None)` | As `core.Model.apply_chat_template` |
+| `model.tts_prompt(text, language='', voice='')` | The model's "tts" template rendered for `text`, or None |
+| `chat_builtin_templates()` | Module function: built-in chat-template names known to llama.cpp |
 
 ---
 
@@ -925,9 +1260,10 @@ ctx.memory_seq_add(seq_id, p0, p1, delta)  # shift positions
 ctx.memory_seq_cp(src, dst, p0, p1)
 ctx.memory_seq_pos_max(seq_id)             # -1 if empty
 
-# Outputs
+# Outputs: owning float32 memoryviews
 logits = ctx.get_logits_ith(-1)
 emb = ctx.get_embeddings_ith(-1)
+arr = numpy.asarray(logits)                # no copy
 
 # LoRA: replaces the whole set; empty lists clear it
 ctx.set_adapters_lora([adapter], [1.0])
@@ -954,6 +1290,10 @@ ctx.set_state_seq_data(data, dest_seq_id=1)
 ctx.save_state_seq_file("seq.bin", 0, tokens)
 tokens = ctx.load_state_seq_file("seq.bin", dest_seq_id=1)
 ```
+
+`get_logits()`, `get_logits_ith(i)`, `get_embeddings()` and `get_embeddings_ith(i)` return float32 `memoryview`s. They index like lists and pass to `numpy.asarray` or `torch.frombuffer` without a copy.
+
+`decode` and `encode` raise `ValueError` for a batch over `n_batch`, or over `n_ubatch` when attention is non-causal or the call is an encode. llama.cpp aborts on both.
 
 `get_embeddings_seq(seq_id)` returns a pooled embedding (`n_embd_out` floats), the
 `n_cls_out` scores with `LLAMA_POOLING_TYPE_RANK`, or `None` without pooling.
@@ -1100,6 +1440,8 @@ is_eog = vocab.is_eog(token_id)
 is_control = vocab.is_control(token_id)
 ```
 
+Accessors, `token_to_piece` and `detokenize` raise `IndexError` for a token id outside the vocabulary. `detokenize` keeps leading whitespace.
+
 ---
 
 #### `LlamaBatch`
@@ -1125,6 +1467,10 @@ batch.clear()
 from inferna.llama.llama_cpp import llama_batch_get_one
 batch = llama_batch_get_one(tokens, n_past=0)
 ```
+
+- `embd` must be 0; any other value raises `ValueError`. Use `LlamaBatchExt.add_embd(seq_id, embd)` for embedding input.
+
+- Negative sizes, `n_seq_max < 1` and use after `close()` raise.
 
 ---
 
@@ -1203,6 +1549,8 @@ ctx.set_val_str("custom.metadata", "updated")
 ctx.write_to_file("modified.gguf")
 ```
 
+`ctx.close()` frees the context. Accessors raise on a closed context and on out-of-range key or tensor ids.
+
 `ctx.get_kv_type(key_id)` returns a `GGUF_TYPE_*` constant (`GGUF_TYPE_UINT32`, `GGUF_TYPE_STRING`, ...); `gguf_type_name()` names it (`"u32"`, `"str"`) and returns `None` for an unknown value.
 
 ---
@@ -1229,8 +1577,10 @@ grammar = json_schema_to_grammar(schema)
 # Use with generation
 from inferna.llama.llama_cpp import LlamaSampler
 sampler = LlamaSampler()
-sampler.add_grammar(grammar)
+sampler.add_grammar(model.get_vocab(), grammar, "root")   # vocab, grammar, root rule
 ```
+
+`add_grammar` raises and names the cause when the grammar is invalid or lacks the root rule.
 
 ---
 
@@ -1249,8 +1599,7 @@ download_model(hf_repo="bartowski/Llama-3.2-1B-Instruct-GGUF:q4")
 models = list_cached_models()
 for model in models:
     print(f"{model['user']}/{model['model']}:{model['tag']}")
-    print(f"  Path: {model['path']}")
-    print(f"  Size: {model['size'] / 1024 / 1024:.2f} MB")
+    print(f"  Manifest: {model['manifest_path']}")
 
 # Direct URL download
 download_model(
@@ -1259,11 +1608,15 @@ download_model(
 )
 ```
 
+`list_cached_models()` returns dicts with keys `manifest_path`, `user`, `model`, `tag` and `size`. `size` is always 0.
+
+File names from a remote manifest cannot leave `~/.cache/llama.cpp`. `LLAMA_CACHE_MODEL_ENDPOINT` must be http(s).
+
 ---
 
 ### N-gram Cache
 
-Pattern-based token prediction for 2-10x speedup on repetitive text.
+Reuses n-gram matches from earlier tokens as draft tokens. It helps on repetitive text.
 
 ```python
 from inferna.llama.llama_cpp import NgramCache
@@ -1281,10 +1634,10 @@ draft_tokens = cache.draft(input_tokens, n_draft=16)
 
 # Save/load cache
 cache.save("patterns.bin")
-loaded_cache = NgramCache.from_file("patterns.bin")
+loaded_cache = NgramCache.load("patterns.bin")   # static method
 
-# Clear cache
-cache.clear()
+# Add another cache's counts
+cache.merge(loaded_cache)
 ```
 
 ---
@@ -1345,7 +1698,9 @@ spec.print_stats()
 
 ---
 
-## Server Implementations
+## llama-server and Decision Models
+
+inferna has no built-in server. Run upstream `llama-server` directly or through `LlamaServer`.
 
 ### LlamaServer (subprocess wrapper)
 
@@ -1443,7 +1798,7 @@ For models with non-causal attention on media (gemma3, and gemma4 apart from E2B
 
 `get_mmproj_caps(path)` reads an mmproj's `vision`, `audio` and `gen_audio` flags without loading a context.
 
-`MtmdBatch.get_output_embd(chunk, n_embd)` returns flat row-major embeddings, as `get_output_embeddings` does.
+`MtmdBatch.get_output_embd(chunk, n_embd)` returns flat row-major embeddings as a float32 `memoryview`, as `get_output_embeddings` does. Both check `n_embd` against the model's input embedding width.
 
 `MtmdAudioGenerator(llama_ctx, mtmd)` drives TTS one frame at a time: `set_input`, `step_prompt` until 0, then `step_gen(token)` per sampled backbone token, then `get_output`. For LFM3-Audio, `set_input(n_past=..., out_mode=...)` continues a sequence; when `next_is_text()` is true, sample a text token with `get_logit_bias()` applied and pass it to `step_gen`. `inferna.llama.tts.MtmdTTSGenerator` wraps that loop, with `generate(text)` and `stream(text)`; `inferna tts -mm` uses it.
 
@@ -1453,7 +1808,7 @@ For models with non-causal attention on media (gemma3, and gemma4 apart from E2B
 
 ## Whisper Integration
 
-Speech-to-text transcription using whisper.cpp. See [Whisper.cpp Integration](whisper.md) for complete documentation.
+Speech-to-text transcription using whisper.cpp. See [Whisper.cpp Integration](whisper.md) for complete documentation. For one-call transcription without the GIL, use [`core.Transcriber`](#transcriber). Build with `WITH_WHISPER=1`; otherwise `import inferna.whisper` raises `ImportError` naming the flag.
 
 ### Quick Start
 
@@ -1502,6 +1857,11 @@ for i in range(ctx.full_n_segments()):
 | `full_n_vad_segments()`, `full_get_vad_segment_t0/t1(i)` | VAD speech segments (centiseconds) |
 | `get_timings()` | Mean ms per sample/encode/decode/batchd/prompt call |
 | `is_multilingual()` | Check if model supports multiple languages |
+| `get_logits()`, `lang_auto_detect(offset_ms=0, n_threads=1)` | Last-token logits as a float32 `memoryview`; `(lang_id, probs)` with `probs` a `memoryview` |
+
+`WhisperVadContext.probs()` also returns a float32 `memoryview`. None of these need numpy.
+
+`inferna.whisper.disable_logging()` silences ggml output from llama as well, because both libraries share one ggml log callback.
 
 ### Audio Requirements
 
@@ -1517,7 +1877,15 @@ for i in range(ctx.full_n_segments()):
 
 Image generation using stable-diffusion.cpp. Supports SD 1.x/2.x, SDXL, SD3, FLUX, video generation (Wan/CogVideoX), and ESRGAN upscaling.
 
-**Note**: Build with `WITH_STABLEDIFFUSION=1` to enable this module.
+**Note**: Build with `WITH_STABLEDIFFUSION=1` to enable this module. Otherwise `import inferna.sd` raises `ImportError` naming the flag.
+
+stable-diffusion.cpp always links llama.cpp's ggml. As a result:
+
+- INT8 ConvRot model files are rejected.
+
+- FP8 safetensors load as F16.
+
+- SageAttention is unavailable.
 
 The module is exposed as `inferna.sd` (CLI: `python -m inferna.sd`). For broader narrative documentation, see [`docs/stable_diffusion.md`](stable_diffusion.md); this section is the API reference.
 
@@ -1576,7 +1944,7 @@ def text_to_image(
 ) -> SDImage
 ```
 
-`SampleMethod.COUNT` and `Scheduler.COUNT` are auto-detect sentinels — the C library picks based on the loaded model. `eta=float('inf')` resolves to a method-specific default. `hires_fix=True` enables hires-fix two-pass generation with default latent upscale; for finer control use `SDImageGenParams.set_hires_fix(...)`.
+`SampleMethod.COUNT` and `Scheduler.COUNT` are auto-detect sentinels; the C library picks based on the loaded model. `eta=float('inf')` resolves to a method-specific default. `hires_fix=True` enables hires-fix two-pass generation with default latent upscale; for finer control use `SDImageGenParams.set_hires_fix(...)`.
 
 ### `text_to_images()`
 
@@ -1608,7 +1976,7 @@ def image_to_image(
 
 ### `SDContext`
 
-Persistent generation context — load the model once, generate many times.
+Persistent generation context. Load the model once, generate many times.
 
 ```python
 from inferna.sd import SDContext, SDContextParams, SampleMethod, Scheduler
@@ -1629,7 +1997,37 @@ with SDContext(params) as ctx:
     )
 ```
 
-`SDContext.generate(...)` accepts the same kwargs as `text_to_image()` plus `batch_count`, `init_image`, `mask_image`, `control_image`, `control_strength`, `strength`, and `flow_shift`. Returns `List[SDImage]`.
+```python
+def generate(
+    self,
+    prompt: str,
+    negative_prompt: str = "",
+    width: int = 512,
+    height: int = 512,
+    seed: int = -1,
+    batch_count: int = 1,
+    sample_steps: int = 20,
+    cfg_scale: float = 7.0,
+    sample_method: Optional[SampleMethod] = None,   # None = auto-detect
+    scheduler: Optional[Scheduler] = None,          # None = auto-detect
+    init_image: Optional[SDImage] = None,
+    mask_image: Optional[SDImage] = None,
+    control_image: Optional[SDImage] = None,
+    control_strength: float = 1.0,
+    strength: float = 0.75,
+    clip_skip: int = -1,
+    eta: float = float("inf"),
+    slg_scale: float = 0.0,
+    flow_shift: float = float("inf"),
+    vae_tiling: bool = False,
+    vae_tile_size: Optional[Tuple[int, int]] = None,   # (width, height) px; None = 256
+    vae_tile_overlap: Optional[float] = None,          # None = 0.5
+    hires_fix: bool = False,
+    hires_scale: float = 2.0,
+) -> List[SDImage]
+```
+
+`generate` takes no model-path or offload arguments; those belong to `SDContextParams`.
 
 **Properties:**
 
@@ -1643,13 +2041,21 @@ with SDContext(params) as ctx:
 
 - `generate(**kwargs) -> List[SDImage]`: Text/img2img/inpaint/ControlNet generation.
 
-- `generate_with_params(params: SDImageGenParams) -> List[SDImage]`: Low-level entry point taking a fully populated params object — needed for advanced features (LoRAs, reference images, Photo Maker, hires-fix model upscalers, full cache configuration).
+- `generate_with_params(params: SDImageGenParams) -> List[SDImage]`: Low-level entry point taking a fully populated params object. Needed for advanced features (LoRAs, reference images, Photo Maker, hires-fix model upscalers, full cache configuration).
 
-- `generate_video(**kwargs) -> List[SDImage]`: Video frame generation (requires video-capable model).
+- `generate_video(**kwargs) -> List[SDImage]`: Video frame generation (requires video-capable model). Kwargs: `prompt`, `negative_prompt`, `width`, `height`, `seed`, `video_frames=16`, `sample_steps`, `cfg_scale`, `sample_method`, `scheduler`, `init_image`, `end_image`, `strength`, `clip_skip`, `eta`, `moe_boundary=0.875`, `vace_strength=1.0`, `fps=-1`, `loras`, `flow_shift`.
 
-- `default_sample_method(sample_method=None) -> SampleMethod`: Model's preferred sampler.
+- `get_default_sample_method() -> SampleMethod`: Model's preferred sampler.
 
-- `default_scheduler(sample_method=None) -> Scheduler`: Model's preferred scheduler.
+- `get_default_scheduler(sample_method=None) -> Scheduler`: Model's preferred scheduler.
+
+- `cancel(mode=CancelMode.ALL)`: Stop a generation; see `CancelMode`.
+
+- `set_progress_callback(cb)`, `set_log_callback(cb)`: Per-context versions of the module-level callbacks. They receive events only for generations on this context. None clears them.
+
+- `set_generation_progress_callback(cb)`: Per-context; `cb` receives `SDGenerationProgress(stage, detail, unit, sample_pass, completed, total)`. It reports the stage (sampling, hires, VAE decode). `total == 0` means unknown.
+
+`SDContext` raises `RuntimeError` when a second thread calls it during a native call.
 
 ### `SDContextParams`
 
@@ -1685,15 +2091,18 @@ img = SDImage.from_numpy(arr)
 print(img.width, img.height, img.channels)
 
 arr = img.to_numpy()       # (H, W, C) uint8
+buf = img.data             # copy as a uint8 memoryview, shape (H, W, C); no numpy needed
 pil_img = img.to_pil()     # requires Pillow
 
 img.save("output.png")
 img = SDImage.load("input.png")
 ```
 
+`SDImage.from_numpy` accepts 2-D or 3-D uint8-range integer arrays. It rejects float arrays and out-of-range values.
+
 ### `SDImageGenParams`
 
-Full generation parameters; pass to `SDContext.generate_with_params()`. The `text_to_image()` convenience function only exposes a curated subset — drop down to this class for LoRAs, reference images, Photo Maker, full cache control, hires-fix model upscalers, etc.
+Full generation parameters; pass to `SDContext.generate_with_params()`. The `text_to_image()` convenience function only exposes a subset; use this class for LoRAs, reference images, Photo Maker, full cache control, hires-fix model upscalers, etc.
 
 ```python
 from inferna.sd import SDImageGenParams, SDImage, HiresUpscaler
@@ -1789,7 +2198,7 @@ upscaled = upscaler.upscale(img, factor=2)     # or override
 upscaled.save("upscaled.png")
 ```
 
-`Upscaler` is also usable as a context manager (`with Upscaler(...) as up:`).
+`Upscaler` is also usable as a context manager (`with Upscaler(...) as up:`). Construction and `upscale` release the GIL. A concurrent call from a second thread raises `RuntimeError`.
 
 ### `convert_model()`
 
@@ -1867,6 +2276,8 @@ set_progress_callback(None)
 set_preview_callback(None)
 ```
 
+sd's progress and log hooks are process-wide. Each event goes to the context generating on the calling thread (`SDContext.set_progress_callback` / `set_log_callback`), else to the module-level callback. A hook is installed only while some callback is set; an installed hook replaces sd's console progress bar and log output.
+
 ### Enums
 
 **`SampleMethod`**
@@ -1889,7 +2300,7 @@ set_preview_callback(None)
 
 **`Prediction`**
 
-- `EPS`, `V`, `EDM_V`, `FLOW` (SD3), `FLUX_FLOW`, `SEFI_FLOW`, `MINIT2I_FLOW`, `SENSENOVA_U1_FLOW`
+- `EPS`, `V`, `EDM_V`, `FLOW` (SD3), `FLUX_FLOW`, `SEFI_FLOW`, `MINIT2I_FLOW`, `SENSENOVA_U1_FLOW`, `FLUX3_FLOW`, `H3_AV_FLOW`, `MING_IMAGE_FLOW`
 
 - `COUNT` (auto-detect sentinel)
 
@@ -1917,6 +2328,16 @@ set_preview_callback(None)
 
 **`LoraApplyMode`**: `AUTO`, `IMMEDIATELY`, `AT_RUNTIME`
 
+**`VaeFormat`**: `AUTO`, `FLUX`, `SD3`, `FLUX2`, `WAN`, `COUNT`; for `SDContextParams.vae_format`
+
+**`CancelMode`**: for `SDContext.cancel(mode)`
+
+- `ALL`: stop as soon as possible
+
+- `NEW_LATENTS`: finish the current sample, skip the remaining batch latents, return what is done
+
+- `RESET`: clear a pending cancellation request
+
 **`HiresUpscaler`**: hires-fix upscaler modes
 
 - `NONE`
@@ -1925,7 +2346,7 @@ set_preview_callback(None)
 
 - `LANCZOS`, `NEAREST`
 
-- `MODEL` (external upscaler model — set `hires_model_path`)
+- `MODEL` (external upscaler model; set `hires_model_path`)
 
 ### Utility Functions
 
@@ -1958,13 +2379,13 @@ python -m inferna.sd txt2img \
     --model models/sd_xl_turbo_1.0.q8_0.gguf \
     --prompt "a beautiful sunset" \
     --output sunset.png \
-    --steps 4 --cfg 1.0
+    --steps 4 --cfg-scale 1.0
 
 # img2img / inpaint / ControlNet / video
-python -m inferna.sd img2img --model M --init INPUT --prompt "..." --output OUT
-python -m inferna.sd inpaint --model M --init INPUT --mask MASK --prompt "..." --output OUT
+python -m inferna.sd img2img --model M --init-img INPUT --prompt "..." --output OUT
+python -m inferna.sd inpaint --model M --init-img INPUT --mask MASK --prompt "..." --output OUT
 python -m inferna.sd controlnet --model M --control-net CN --control-image C --prompt "..." --output OUT
-python -m inferna.sd video --model M --prompt "..." --output frames/
+python -m inferna.sd video --model M --prompt "..." --init-img START --end-img END --output frames/
 
 # Upscale image
 python -m inferna.sd upscale \
@@ -2002,6 +2423,34 @@ python -m inferna.sd info
 
 ---
 
+## Package Layout and Threading
+
+**One extension.** `inferna._native` holds the `llama`, `whisper`, `sd` and `core` submodules. Import from the public modules instead: `inferna.llama.llama_cpp`, `inferna.whisper`, `inferna.sd`, `inferna.core`.
+
+- ggml is linked once, so llama, whisper and sd share one backend registry and one log state.
+
+- `llama_log_set` and `whisper_log_set` both set ggml's single log callback.
+
+- A build with `WITH_WHISPER=0` or `WITH_STABLEDIFFUSION=0` raises `ImportError` naming the flag on import of that module.
+
+**Typing.** The package ships `.pyi` stubs for `inferna._native`, generated by nanobind's stubgen, and `py.typed`.
+
+**Free-threaded CPython.** 3.13t and 3.14t are supported. Importing inferna keeps the GIL disabled. Contexts on one `LlamaModel` decode in parallel on separate threads.
+
+**Concurrent use raises.** These objects raise `RuntimeError` when a second thread, or a callback such as a custom sampler's `apply()`, calls one during a native call:
+
+- `LlamaContext`, `LlamaSampler`, `LlamaBatch`, `LlamaBatchExt`
+
+- the `Mtmd*` objects
+
+- sd's `SDContext` and `Upscaler`
+
+- `core.Session`, `core.Embedder`, `core.Transcriber`, `LLM`, `inferna.embedder.Embedder`
+
+Share a model across threads; give each thread its own context or session.
+
+---
+
 ## Error Handling
 
 All inferna functions raise appropriate Python exceptions:
@@ -2026,11 +2475,21 @@ except Exception as e:
     print(f"Generation failed: {e}")
 ```
 
+Specific exceptions:
+
+- `inferna.core.TemplateError` (a `RuntimeError` subclass): a chat template failed to render. `apply_chat_template` raises `ValueError` for malformed messages.
+
+- `RuntimeError` ("in use"): a second thread called an object during a native call. See [Package Layout and Threading](#package-layout-and-threading).
+
+- `ValueError` / `IndexError`: low-level calls raise where llama.cpp would abort. Examples: a batch over `n_batch`, a token id outside the vocabulary, a `seq_id` outside `[0, n_seq_max)`.
+
+- `NotImplementedError`: `LLM.__call__` with `stream=True` and `logprobs`.
+
 ---
 
 ## Type Hints
 
-All functions include comprehensive type hints for IDE support:
+All functions include type hints. The native modules ship `.pyi` stubs and the package ships `py.typed`, so mypy reads them.
 
 ```python
 from typing import List, Dict, Optional, Iterator, Callable, Tuple
@@ -2067,7 +2526,7 @@ from inferna import batch_generate, GenerationConfig
 # BAD: Sequential processing
 responses = [complete(p, model_path="model.gguf") for p in prompts]
 
-# GOOD: Parallel batch processing (3-10x faster)
+# GOOD: one decode for all prompts
 prompts = ["What is 2+2?", "What is 3+3?", "What is 4+4?"]
 responses = batch_generate(
     prompts,
@@ -2118,7 +2577,7 @@ for chunk in complete("Write a long essay", model_path="model.gguf",
 
 - **Python**: >=3.12
 
-- **llama.cpp**: b11146 (v0.5.0)
+- **llama.cpp**: b12359
 
 - **Platform**: macOS, Linux, Windows
 
@@ -2136,4 +2595,4 @@ for chunk in complete("Write a long essay", model_path="model.gguf",
 
 ---
 
-**Last Updated**: September 2026 **Inferna Version**: 0.6.0
+**Last Updated**: 2026-12-01 **Inferna Version**: 1.0.0a0

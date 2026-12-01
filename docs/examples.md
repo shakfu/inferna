@@ -82,7 +82,7 @@ if __name__ == "__main__":
     answers = batch_qa(questions)
     for q, a in zip(questions, answers):
         print(f"Q: {q}")
-        print(f"A: {a.strip()}\n")
+        print(f"A: {a.text.strip()}\n")
 ```
 
 ## Chat Applications
@@ -105,14 +105,8 @@ class Chatbot:
 
     def chat(self, message: str) -> str:
         self.history.append({"role": "user", "content": message})
-
-        # Format as conversation
-        prompt = "\n".join(
-            f"{m['role'].title()}: {m['content']}"
-            for m in self.history
-        ) + "\nAssistant:"
-
-        response = self.llm(prompt, config=self.config)
+        # LLM.chat renders the model's chat template.
+        response = self.llm.chat(self.history, config=self.config).text
         self.history.append({"role": "assistant", "content": response})
         return response
 
@@ -138,12 +132,12 @@ if __name__ == "__main__":
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
-from inferna import LLM, GenerationConfig
+from inferna import AsyncLLM, GenerationConfig
 
 MODEL = "models/Llama-3.2-1B-Instruct-Q8_0.gguf"
 
 app = FastAPI(title="Inferna API")
-llm = LLM(MODEL)
+llm = AsyncLLM(MODEL)  # runs generation off the event loop; serializes requests
 
 class GenerateRequest(BaseModel):
     prompt: str
@@ -160,8 +154,8 @@ async def generate(request: GenerateRequest):
             max_tokens=request.max_tokens,
             temperature=request.temperature
         )
-        result = llm(request.prompt, config=config)
-        return GenerateResponse(text=result)
+        result = await llm(request.prompt, config=config)
+        return GenerateResponse(text=result.text)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -197,7 +191,7 @@ if __name__ == "__main__":
 #!/usr/bin/env python3
 """Transcribe an audio file with timestamps."""
 
-from inferna.whisper import WhisperContext, WhisperFullParams
+from inferna import core
 import numpy as np
 
 def load_audio(path: str) -> np.ndarray:
@@ -223,26 +217,15 @@ def load_audio(path: str) -> np.ndarray:
     return data.astype(np.float32)
 
 def transcribe(audio_path: str, model_path: str) -> list:
-    ctx = WhisperContext(model_path)
-    samples = load_audio(audio_path)
-
-    params = WhisperFullParams()
-    ctx.full(samples, params)
-
-    segments = []
-    for i in range(ctx.full_n_segments()):
-        segments.append({
-            "start": ctx.full_get_segment_t0(i) / 100.0,
-            "end": ctx.full_get_segment_t1(i) / 100.0,
-            "text": ctx.full_get_segment_text(i).strip()
-        })
-    return segments
+    with core.Transcriber(model_path) as t:
+        return t.transcribe(load_audio(audio_path), language="en").segments
 
 if __name__ == "__main__":
-    segments = transcribe("audio.wav", "models/ggml-base.en.bin")
-    for seg in segments:
-        print(f"[{seg['start']:.2f}s - {seg['end']:.2f}s] {seg['text']}")
+    for seg in transcribe("audio.wav", "models/ggml-base.en.bin"):
+        print(f"[{seg.start:.2f}s - {seg.end:.2f}s] {seg.text.strip()}")
 ```
+
+`inferna.whisper.WhisperContext` gives full control over `whisper_full` parameters. Its segment times (`full_get_segment_t0`/`t1`) are in units of 10 ms.
 
 ## Stable Diffusion Examples
 
@@ -317,15 +300,15 @@ from inferna import estimate_gpu_layers
 MODEL = "models/Llama-3.2-1B-Instruct-Q8_0.gguf"
 
 if __name__ == "__main__":
-    # Estimate for 8GB VRAM
+    # Estimate for 8 GB VRAM
     estimate = estimate_gpu_layers(
         model_path=MODEL,
-        available_vram_mb=8000,
-        n_ctx=2048
+        gpu_memory_mb=8000,
+        ctx_size=2048
     )
 
     print(f"Model: {MODEL}")
-    print(f"Recommended GPU layers: {estimate.n_gpu_layers}")
+    print(f"Recommended GPU layers: {estimate.layers}")
     print(f"Estimated VRAM: {estimate.vram / 1024 / 1024:.0f} MB")
 ```
 
@@ -345,10 +328,24 @@ if __name__ == "__main__":
 
     print(f"Model: {MODEL}")
     print(f"Parameters: {model.n_params / 1e9:.2f}B")
-    print(f"Layers: {model.n_layers}")
+    print(f"Layers: {model.n_layer}")
     print(f"Embedding dim: {model.n_embd}")
     print(f"Vocabulary size: {model.n_vocab}")
 ```
+
+## More Examples
+
+Runnable scripts in [`tests/examples/`](https://github.com/shakfu/inferna/tree/main/tests/examples):
+
+- `json_schema_example.py`: JSON-schema-constrained output
+- `speculative_example.py`: speculative decoding
+- `multimodal_example.py`: image input with mtmd
+- `ngram_cache_example.py`: n-gram cache
+- `gguf_example.py`: GGUF metadata
+- `download_example.py`: model download
+- `progress_callback_example.py`: model-load progress callback
+- `sd_example.py`, `sd_advanced_example.py`: Stable Diffusion
+- `server_example.py`, `server_simple.py`: `LlamaServer` launcher for upstream `llama-server`
 
 ## Running the Examples
 

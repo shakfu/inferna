@@ -275,6 +275,11 @@ class SDImage:
         return (self.height, self.width, self.channels)
 
     @property
+    def data(self) -> memoryview:
+        """A copy of the pixels as a uint8 memoryview shaped (height, width, channels)."""
+        return self._native.data
+
+    @property
     def size(self) -> int:
         return self.width * self.height * self.channels
 

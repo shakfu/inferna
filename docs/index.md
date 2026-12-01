@@ -12,6 +12,8 @@ inferna provides high-performance nanobind bindings to three C++ inference engin
 
 - **[stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)** -- Image and video generation from text prompts
 
+The three engines link into one extension, `inferna._native`. inferna supports free-threaded CPython 3.13t and 3.14t. The agent, RAG, integration and Python server layers moved out in `1.0.0a0`; they remain in [cyllama](https://github.com/shakfu/cyllama).
+
 This documentation covers:
 
 - **Installation and setup** across different platforms and GPU backends

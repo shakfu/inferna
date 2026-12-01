@@ -1023,6 +1023,7 @@ class LLM:
         config: Optional[GenerationConfig] = None,
         stream: bool = False,
         template: Optional[str] = None,
+        enable_thinking: bool = True,
     ) -> Union[Response, Iterator[str]]:
         """
         Generate a reply to chat messages, rendered with the model's chat template.
@@ -1033,17 +1034,21 @@ class LLM:
             stream: If True, return an iterator of text chunks
             template: A template name ("llama3", "chatml", ...) or Jinja source.
                 None uses the model's default.
+            enable_thinking: False turns reasoning off in templates that read
+                the variable (Qwen3, ...).
         """
-        return self(self._apply_template(messages, template), config=config, stream=stream)
+        prompt = self._apply_template(messages, template, enable_thinking=enable_thinking)
+        return self(prompt, config=config, stream=stream)
 
     def _apply_template(
         self,
         messages: List[Dict[str, str]],
         template: Optional[str] = None,
         add_generation_prompt: bool = True,
+        enable_thinking: bool = True,
     ) -> str:
         """See :func:`inferna._internal.chat_template.apply_template`."""
-        return _apply_chat_template(self.model, messages, template, add_generation_prompt)
+        return _apply_chat_template(self.model, messages, template, add_generation_prompt, enable_thinking)
 
     def get_chat_template(self, template_name: Optional[str] = None) -> str:
         """Return the chat template string for ``template_name`` (or the model's default)."""
@@ -1188,6 +1193,7 @@ def chat(
     stream: bool = False,
     verbose: bool = False,
     template: Optional[str] = None,
+    enable_thinking: bool = True,
     **kwargs: Any,
 ) -> Union[Response, Iterator[str]]:
     """
@@ -1205,6 +1211,8 @@ def chat(
         template: Custom chat template name (e.g., "llama3", "chatml", "mistral").
                   If None, uses the model's default template.
                   See llama.cpp wiki for supported templates.
+        enable_thinking: False turns reasoning off in templates that read
+            the variable (Qwen3, ...).
         **kwargs: Additional config parameters
 
     Returns:
@@ -1222,7 +1230,7 @@ def chat(
         >>> # With explicit template
         >>> response = chat(messages, model_path="models/llama.gguf", template="chatml")
     """
-    prompt = apply_chat_template(messages, model_path, template, verbose=verbose)
+    prompt = apply_chat_template(messages, model_path, template, verbose=verbose, enable_thinking=enable_thinking)
     return complete(prompt, model_path, config, stream, verbose=verbose, **kwargs)
 
 
@@ -1232,6 +1240,7 @@ def apply_chat_template(
     template: Optional[str] = None,
     add_generation_prompt: bool = True,
     verbose: bool = False,
+    enable_thinking: bool = True,
 ) -> str:
     """
     Apply a chat template to format messages into a prompt string.
@@ -1268,6 +1277,8 @@ def apply_chat_template(
                   If None, uses the model's built-in template.
         add_generation_prompt: If True, adds the assistant prompt prefix
         verbose: Enable detailed logging
+        enable_thinking: False turns reasoning off in templates that read
+            the variable (Qwen3, ...).
 
     Returns:
         Formatted prompt string ready for generation
@@ -1288,7 +1299,7 @@ def apply_chat_template(
     if not verbose:
         disable_logging()
     model = core.Model(model_path, n_gpu_layers=0, vocab_only=True)  # the template is metadata
-    return _apply_chat_template(model, messages, template, add_generation_prompt)
+    return _apply_chat_template(model, messages, template, add_generation_prompt, enable_thinking)
 
 
 def get_chat_template(model_path: str, template_name: Optional[str] = None) -> str:
@@ -1328,7 +1339,7 @@ def simple(
     Args:
         model_path: Path to GGUF model file
         prompt: Input text prompt
-        ngl: Number of GPU layers (default: 99)
+        ngl: Number of GPU layers; -1 offloads all (default: -1)
         n_predict: Number of tokens to generate (default: 32)
         n_ctx: Context size (default: auto-calculated)
         verbose: Enable llama.cpp logging (default: False)
@@ -1546,9 +1557,10 @@ class AsyncLLM:
         messages: List[Dict[str, str]],
         config: Optional[GenerationConfig] = None,
         template: Optional[str] = None,
+        enable_thinking: bool = True,
     ) -> Response:
         """Generate a reply to chat messages; see :meth:`LLM.chat`."""
-        prompt = self._llm._apply_template(messages, template)
+        prompt = self._llm._apply_template(messages, template, enable_thinking=enable_thinking)
         async with self._lock:
             return await self._run(self._llm.generate_with_stats, prompt, config)
 
@@ -1694,6 +1706,7 @@ async def chat_async(
     model_path: str,
     config: Optional[GenerationConfig] = None,
     verbose: bool = False,
+    enable_thinking: bool = True,
     **kwargs: Any,
 ) -> Response:
     """
@@ -1704,6 +1717,7 @@ async def chat_async(
         model_path: Path to GGUF model file
         config: Generation configuration
         verbose: Enable detailed logging
+        enable_thinking: See :func:`chat`.
         **kwargs: Additional config parameters
 
     Returns:
@@ -1726,6 +1740,7 @@ async def chat_async(
             config,
             False,  # stream=False
             verbose,
+            enable_thinking=enable_thinking,
             **kwargs,
         ),
     )

@@ -4,7 +4,11 @@
 
 Wheels do not ship `llama-server`. Build it with `make llama-server`, put one on `PATH`, or pass `server_binary=`.
 
-The launcher's readiness check and `LlamaServerClient` use `requests` (`pip install requests`).
+The launcher's readiness check and `LlamaServerClient` use `requests` (`pip install requests`). Without `requests`, `wait_for_ready()` waits 2 s and returns `is_running()`.
+
+`start()` raises `FileNotFoundError` when the model file is missing. It raises `RuntimeError` when the server is not ready within `timeout`, after stopping it.
+
+`ServerConfig.webui` controls `llama-server`'s built-in web UI.
 
 ## Start a server
 
