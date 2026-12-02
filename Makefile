@@ -210,6 +210,7 @@ format:
 
 typecheck:
 	@uv run mypy src/ scripts/
+	@uvx ty@1.0.0 check src/
 
 qa: lint typecheck format
 
