@@ -289,13 +289,14 @@ jobs:
           echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/rocm.gpg] https://repo.radeon.com/rocm/apt/7.2.4 noble main" \
             | sudo tee /etc/apt/sources.list.d/rocm.list
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
-          sudo apt-get install -y --no-install-recommends libnuma1 libelf1 libdrm-amdgpu1 libzstd1 zlib1g
+          sudo apt-get install -y --no-install-recommends libnuma1 libelf1 libdrm-amdgpu1 libzstd1 zlib1g libatomic1
           # A full install is mostly GPU kernel data in hipblaslt, rocblas and
           # rocsolver. Extract only the shared libraries.
           ROCM="$RUNNER_TEMP/rocm"
           mkdir -p "$ROCM" "$RUNNER_TEMP/rocm-debs"
           cd "$RUNNER_TEMP/rocm-debs"
-          apt-get download hip-runtime-amd hsa-rocr comgr rocprofiler-register hipblas hipblaslt rocblas rocsolver
+          # roctracer: libhipblaslt.so.1 (7.x) needs libroctx64.so.4.
+          apt-get download hip-runtime-amd hsa-rocr comgr rocprofiler-register hipblas hipblaslt rocblas rocsolver roctracer
           for deb in ./*.deb; do
             dpkg-deb --fsys-tarfile "$deb" | tar -x -C "$ROCM" --wildcards '*/lib/lib*.so*'
           done
