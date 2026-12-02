@@ -43,6 +43,7 @@ Async Example:
 import asyncio
 import signal
 import threading
+from types import FrameType
 from typing import (
     AsyncIterator,
     Iterator,
@@ -575,7 +576,7 @@ class _SigintHandle:
 
     __slots__ = ("_previous", "_restored")
 
-    def __init__(self, previous: object) -> None:
+    def __init__(self, previous: Callable[[int, Optional[FrameType]], Any] | int | None) -> None:
         self._previous = previous
         self._restored = False
 
@@ -583,7 +584,7 @@ class _SigintHandle:
         if self._restored:
             return
         try:
-            signal.signal(signal.SIGINT, self._previous)  # type: ignore[arg-type]
+            signal.signal(signal.SIGINT, self._previous)
         except (ValueError, TypeError):
             # Off-main-thread or unrestorable handler; best-effort.
             pass

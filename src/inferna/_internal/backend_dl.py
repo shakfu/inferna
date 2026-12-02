@@ -111,12 +111,10 @@ def _exclude_cwd_from_dll_search() -> None:
     DLLs a backend imports are found. ``SetDllDirectoryW("")`` removes the
     current directory and keeps PATH.
     """
-    try:
+    if sys.platform == "win32":
         import ctypes
 
-        ctypes.windll.kernel32.SetDllDirectoryW("")  # type: ignore[attr-defined]
-    except (AttributeError, OSError):
-        pass
+        ctypes.windll.kernel32.SetDllDirectoryW("")
 
 
 def libs_to_load(site_dir: str) -> list[str]:

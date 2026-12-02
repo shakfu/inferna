@@ -5,11 +5,11 @@ import contextlib
 import os
 import platform
 import sys
-from typing import Any, Dict, Iterator, cast
+from typing import Any, Dict, Generator, Iterator, cast
 
 
 @contextlib.contextmanager
-def _silence_stderr() -> Iterator[None]:
+def _silence_stderr() -> Generator[None, None, None]:
     """Redirect fd 2 to /dev/null for native libs that bypass log callbacks."""
     sys.stderr.flush()
     saved = os.dup(2)
@@ -473,10 +473,7 @@ def cmd_embed(args: argparse.Namespace) -> int:
 
     import json
 
-    embeddings = embedder.embed_batch(texts)
-    # embed_batch may return numpy arrays or plain lists; only call
-    # tolist() on the array variant.
-    print(json.dumps([e.tolist() if hasattr(e, "tolist") else list(e) for e in embeddings]))
+    print(json.dumps(embedder.embed_batch(texts)))
     return 0
 
 

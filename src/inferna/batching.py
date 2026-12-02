@@ -142,8 +142,9 @@ class BatchGenerator:
 
         self._closed = True
 
-        if getattr(self, "session", None) is not None:
-            self.session.close()  # type: ignore[union-attr]
+        session = getattr(self, "session", None)
+        if session is not None:
+            session.close()
         self.session = None
         self.model = None
 

@@ -100,6 +100,10 @@ ignore = [
 "src/inferna/llama/mtmd/*" = ["F401"]  # Conditional numpy import
 "tests/*" = ["E402", "E722", "F401", "F811", "F821"]  # Test-specific relaxations
 
+# Pillow is an optional import (SD and multimodal image I/O).
+[tool.ty.analysis]
+allowed-unresolved-imports = ["PIL", "PIL.**"]
+
 [tool.mypy]
 python_version = "3.12"
 strict = true

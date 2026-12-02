@@ -637,15 +637,15 @@ class SDImageGenParams(_n.SDImageGenParams):
     # ---- image setters --------------------------------------------------------
 
     # The native setters take (native image, keep-alive owner); these take an SDImage.
-    def set_init_image(self, image: SDImage) -> None:  # type: ignore[override]
+    def set_init_image(self, image: SDImage) -> None:  # type: ignore[override]  # ty: ignore[incompatible-method-override]
         self._init_image_ref = image
         super().set_init_image(image._native, image)
 
-    def set_mask_image(self, image: SDImage) -> None:  # type: ignore[override]
+    def set_mask_image(self, image: SDImage) -> None:  # type: ignore[override]  # ty: ignore[incompatible-method-override]
         self._mask_image_ref = image
         super().set_mask_image(image._native, image)
 
-    def set_control_image(self, image: SDImage, strength: float = 1.0) -> None:  # type: ignore[override]
+    def set_control_image(self, image: SDImage, strength: float = 1.0) -> None:  # type: ignore[override]  # ty: ignore[incompatible-method-override]
         self._control_image_ref = image
         super().set_control_image(image._native, image)
         self.control_strength = strength

@@ -531,12 +531,11 @@ class TestCmdEmbed:
     def test_text_from_arg(self, capsys):
         """Should embed texts from -t."""
         from inferna.__main__ import cmd_embed
-        import numpy as np
 
         args = self._make_args(text=["hello", "world"])
 
         mock_embedder = MagicMock()
-        mock_embedder.embed_batch.return_value = [np.array([0.1, 0.2]), np.array([0.3, 0.4])]
+        mock_embedder.embed_batch.return_value = [[0.1, 0.2], [0.3, 0.4]]
         with (
             patch("inferna.embedder.Embedder", return_value=mock_embedder),
             patch("sys.stdin", self._mock_stdin_tty()),
@@ -545,20 +544,18 @@ class TestCmdEmbed:
 
         assert ret == 0
         out = capsys.readouterr().out
-        data = json.loads(out)
-        assert len(data) == 2
+        assert json.loads(out) == [[0.1, 0.2], [0.3, 0.4]]
 
     def test_text_from_file(self, tmp_path, capsys):
         """Should read texts from file, one per line."""
         from inferna.__main__ import cmd_embed
-        import numpy as np
 
         f = tmp_path / "texts.txt"
         f.write_text("line one\nline two\n\n")  # blank line should be skipped
         args = self._make_args(file=str(f))
 
         mock_embedder = MagicMock()
-        mock_embedder.embed_batch.return_value = [np.array([0.1]), np.array([0.2])]
+        mock_embedder.embed_batch.return_value = [[0.1], [0.2]]
         with (
             patch("inferna.embedder.Embedder", return_value=mock_embedder),
             patch("sys.stdin", self._mock_stdin_tty()),

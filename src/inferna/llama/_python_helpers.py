@@ -436,7 +436,7 @@ def download_model(
 def list_cached_models() -> list[dict[str, object]]:
     """List all models in the local llama.cpp cache."""
     cache_dir = _get_cache_dir()
-    result = []
+    result: list[dict[str, object]] = []
     for manifest_path in _glob.glob(os.path.join(cache_dir, "manifest=*.json")):
         basename = os.path.basename(manifest_path)
         name = basename[len("manifest=") : -len(".json")]

@@ -18,7 +18,7 @@ import io
 import os
 import stat
 import struct
-from typing import Optional
+from typing import Optional, Protocol
 
 # GGUF files start with the literal ASCII magic "GGUF".
 GGUF_MAGIC = b"GGUF"
@@ -172,7 +172,14 @@ def check_gguf_header(header: bytes, source: str) -> None:
         )
 
 
-def seek_gguf_fd(fileobj: object, offset: Optional[int], kind: str, check_header: bool = True) -> tuple[int, int]:
+class _FileWithFd(Protocol):
+    def fileno(self) -> int: ...
+    def tell(self) -> int: ...
+
+
+def seek_gguf_fd(
+    fileobj: int | _FileWithFd, offset: Optional[int], kind: str, check_header: bool = True
+) -> tuple[int, int]:
     """Position a binary file's fd at a GGUF for a native ``FILE*`` load.
 
     Args:
@@ -194,7 +201,7 @@ def seek_gguf_fd(fileobj: object, offset: Optional[int], kind: str, check_header
     if isinstance(fileobj, int):
         fd = fileobj
     else:
-        fd = fileobj.fileno()  # type: ignore[attr-defined]
+        fd = fileobj.fileno()
         flush = getattr(fileobj, "flush", None)
         if flush is not None:
             flush()
@@ -206,7 +213,7 @@ def seek_gguf_fd(fileobj: object, offset: Optional[int], kind: str, check_header
     saved = os.lseek(fd, 0, os.SEEK_CUR)
     if offset is None:
         # the OS offset of a buffered reader runs ahead of its logical position
-        offset = saved if isinstance(fileobj, int) else fileobj.tell()  # type: ignore[attr-defined]
+        offset = saved if isinstance(fileobj, int) else fileobj.tell()
     if not 0 <= offset < st.st_size:
         raise ValueError(f"{kind} offset {offset} is outside fd {fd} (size {st.st_size})")
 

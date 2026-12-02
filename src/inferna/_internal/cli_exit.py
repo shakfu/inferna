@@ -13,12 +13,12 @@ from __future__ import annotations
 import os
 import sys
 import traceback
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 
 
 @contextmanager
-def cli_runtime() -> Iterator[None]:
+def cli_runtime() -> Generator[None, None, None]:
     """Wrap a CLI ``main()`` call; flush stdio and ``os._exit`` on the way out.
 
     Usage:
