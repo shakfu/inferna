@@ -25,20 +25,27 @@ from .defaults import (  # noqa: F401
     DEFAULT_SPLIT_MODE,
 )
 
-# High-level API
-from .api import (
-    LLM,
-    complete,
-    chat,
-    simple,
-    GenerationConfig,
-    GenerationStats,
-    Response,
-    # Async API
-    AsyncLLM,
-    complete_async,
-    chat_async,
-)
+# High-level API. This is the first import that loads the native extension;
+# a missing ROCm or oneAPI runtime is rewritten into install steps.
+try:
+    from .api import (
+        LLM,
+        complete,
+        chat,
+        simple,
+        GenerationConfig,
+        GenerationStats,
+        Response,
+        # Async API
+        AsyncLLM,
+        complete_async,
+        chat_async,
+    )
+except (ImportError, OSError) as _exc:
+    from ._internal.runtime_errors import translate as _translate_import_error
+
+    _translate_import_error(_exc)
+    raise
 
 # Batching
 from .batching import batch_generate, BatchGenerator, BatchRequest, BatchResponse

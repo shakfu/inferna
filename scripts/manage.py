@@ -277,6 +277,9 @@ SHADERC_VERSION = os.getenv("SHADERC_VERSION", "v2026.3")
 # Darwin: substring-matched by delocate against the dylib install_name.
 # Windows: backend DLLs to force-include (`--include`) and vendor DLLs to
 # leave for the user's driver (`--no-dll`).
+# Present on every Linux host, so never reported as a missing host runtime.
+HOST_SYSTEM_SONAMES: set[str] = {"libgomp.so.1"}
+
 WHEEL_REPAIR_EXCLUDES_LINUX: dict[str, list[str]] = {
     "": [],
     "cpu": [],
@@ -297,6 +300,10 @@ WHEEL_REPAIR_EXCLUDES_LINUX: dict[str, list[str]] = {
         "libhipblaslt.so.1",
         "libamd_comgr.so.3",
         "librocprofiler-register.so.0",
+        # Not linked by the wheel; listed so host_runtimes covers hipBLASLt's
+        # roctracer and rocRoller dependencies.
+        "libroctx64.so.4",
+        "librocroller.so.1",
         "libgomp.so.1",
     ],
     "sycl": [
@@ -325,6 +332,13 @@ WHEEL_REPAIR_EXCLUDES_LINUX: dict[str, list[str]] = {
     "opencl": ["libOpenCL.so.1", "libgomp.so.1"],
     "metal": [],
 }
+
+
+def _host_runtimes(backend: str) -> list[str]:
+    """Return the backend's excluded sonames, minus ubiquitous system libraries."""
+    return [so for so in WHEEL_REPAIR_EXCLUDES_LINUX[backend] if so not in HOST_SYSTEM_SONAMES]
+
+
 WHEEL_REPAIR_DARWIN_BASE: list[str] = ["libssl", "libcrypto"]
 WHEEL_REPAIR_EXCLUDES_DARWIN: dict[str, list[str]] = {
     "": WHEEL_REPAIR_DARWIN_BASE,
@@ -2970,6 +2984,9 @@ class Application(ShellCmd, metaclass=MetaCommander):
                 "enabled": getenv("GGML_HIP", default=False),
                 "architectures": _opt("CMAKE_HIP_ARCHITECTURES"),
                 "rocwmma_fattn": getenv("GGML_HIP_ROCWMMA_FATTN", default=False),
+                # Sonames the wheel leaves to the host; read by
+                # src/inferna/_internal/runtime_errors.py.
+                "host_runtimes": _host_runtimes("hip"),
             },
             "metal": {
                 "enabled": getenv("GGML_METAL", default=(PLATFORM == "Darwin")),
@@ -2979,6 +2996,7 @@ class Application(ShellCmd, metaclass=MetaCommander):
             },
             "sycl": {
                 "enabled": getenv("GGML_SYCL", default=False),
+                "host_runtimes": _host_runtimes("sycl"),
             },
             "opencl": {
                 "enabled": getenv("GGML_OPENCL", default=False),

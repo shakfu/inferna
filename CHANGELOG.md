@@ -26,6 +26,8 @@ Phases 1 to 8 of [docs/dev/inferna-restructured.md](docs/dev/inferna-restructure
 
 ### Added
 
+- **A missing ROCm or oneAPI runtime now raises an `ImportError` with install steps.** The `inferna-rocm` and `inferna-sycl` wheels do not vendor their runtimes, so on a host without them (or with ROCm 6.x), `import inferna` failed with a bare `libamdhip64.so.7: cannot open shared object file`. `manage.py` writes each backend's excluded sonames to `build_config.json` as `host_runtimes`, and `inferna/__init__.py` matches load errors against them. Deriving the list from the wheel-repair excludes keeps one copy of it. Ported from cyllama.
+
 - **`inferna.core`: `Model` and `Session` in C++.** `Session.generate` runs the whole loop without the GIL: prompt-cache reuse, chunked prefill, sampling, stop strings, UTF-8-complete pieces and logprobs. It takes the GIL only to call `on_token`. A `Model` is shared by any number of `Session`s on any threads. `finish_reason` is `stop`, `length` or `cancelled`.
 
   ```python
