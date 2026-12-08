@@ -353,5 +353,5 @@ class TestMtmdEmbeddingBounds:
     def test_tokenize_rejects_unbound_bitmap(self, vision):
         _, mctx = vision
         # nanobind refuses an uninitialized instance before the binding runs
-        with pytest.raises(TypeError):
+        with pytest.raises(TypeError), pytest.warns(RuntimeWarning, match="uninitialized instance"):
             mctx.tokenize(mctx.media_marker, [cy.MtmdBitmap.__new__(cy.MtmdBitmap)], True, True)
