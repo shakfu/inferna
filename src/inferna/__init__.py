@@ -32,7 +32,6 @@ try:
         LLM,
         complete,
         chat,
-        simple,
         GenerationConfig,
         GenerationStats,
         Response,
@@ -53,4 +52,24 @@ from .batching import batch_generate, BatchGenerator, BatchRequest, BatchRespons
 # Memory utilities
 from .memory import estimate_gpu_layers, estimate_memory_usage
 
-__version__ = "1.0.0a0"
+__version__ = "1.0.0"
+
+# The semver-stable API, with inferna.core and inferna.embedder. See "API stability" in README.md.
+__all__ = [
+    "LLM",
+    "AsyncLLM",
+    "complete",
+    "chat",
+    "complete_async",
+    "chat_async",
+    "GenerationConfig",
+    "GenerationStats",
+    "Response",
+    "batch_generate",
+    "BatchGenerator",
+    "BatchRequest",
+    "BatchResponse",
+    "estimate_gpu_layers",
+    "estimate_memory_usage",
+    "__version__",
+]
