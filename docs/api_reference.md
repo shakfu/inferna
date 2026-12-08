@@ -1,8 +1,10 @@
 # Inferna API Reference
 
-**Version**: 1.0.0a0 **Date**: 2026-12-01
+**Version**: 1.0.0a0 **Date**: 2026-12-08
 
 Complete API reference for inferna, a high-performance Python library for LLM inference built on llama.cpp.
+
+**Stability.** Semantic versioning covers the names in `inferna.__all__`, `inferna.core` and `inferna.embedder`. `inferna.llama`, `inferna.whisper` and `inferna.sd` follow the pinned llama.cpp, whisper.cpp and stable-diffusion.cpp revisions, and may change in any release that bumps a pin. See [API stability](../README.md#api-stability).
 
 ## Table of Contents
 
@@ -251,23 +253,6 @@ print(template)  # Shows the Jinja-style template
 
 ---
 
-### `simple()`
-
-Educational example of the raw llama.cpp loop: load, tokenize, decode, sample and print. Returns True on success.
-
-```python
-def simple(
-    model_path: str,
-    prompt: str,
-    ngl: int = -1,  # all layers
-    n_predict: int = 32,
-    n_ctx: Optional[int] = None,
-    verbose: bool = False,
-) -> bool
-```
-
----
-
 ### `Response` Class
 
 Structured response object returned by generation functions.
@@ -431,13 +416,7 @@ def __call__(
 
 **Raises:** `NotImplementedError` for `stream=True` with `logprobs` or `top_logprobs`; `ValueError` for `top_logprobs < 0`.
 
-#### `generate_with_stats()`
-
-```python
-def generate_with_stats(self, prompt: str, config: Optional[GenerationConfig] = None) -> Response
-```
-
-Same as `__call__` without streaming. Statistics are on `Response.stats`.
+A per-call `config` may not change `n_gpu_layers`, `main_gpu`, `split_mode` or `tensor_split`; those apply when the model loads, so a different value raises `ValueError`.
 
 #### `chat()`
 
@@ -508,7 +487,7 @@ config = GenerationConfig(temperature=0.9, max_tokens=100)
 response = gen("Tell me a joke", config=config)
 
 # With statistics
-r = gen.generate_with_stats("Question?")
+r = gen("Question?")
 print(f"Generated {r.stats.generated_tokens} tokens in {r.stats.total_time:.2f}s")
 print(f"Speed: {r.stats.tokens_per_second:.2f} tokens/sec")
 
@@ -672,7 +651,7 @@ class AsyncLLM:
 
 **Methods:**
 
-#### `__call__()` / `generate()`
+#### `__call__()`
 
 Generate text asynchronously. `kwargs` override fields of `config`. Cancelling the awaiting task cancels generation.
 
@@ -700,18 +679,6 @@ def stream(
 ```
 
 `timeout` is seconds per chunk; on expiry it raises `asyncio.TimeoutError`. Leaving the loop, cancelling the task or a timeout stops generation and frees the instance.
-
-#### `generate_with_stats()`
-
-Same as `__call__`. Statistics are on `Response.stats`.
-
-```python
-async def generate_with_stats(
-    self,
-    prompt: str,
-    config: Optional[GenerationConfig] = None
-) -> Response
-```
 
 #### `chat()`
 
@@ -753,7 +720,7 @@ async def main():
             print(chunk, end="", flush=True)
 
         # With stats
-        r = await llm.generate_with_stats("Question?")
+        r = await llm("Question?")
         print(f"Generated {r.stats.generated_tokens} tokens")
 
 asyncio.run(main())
@@ -885,7 +852,6 @@ Decode several prompts together on one `core.Session` with `generate_batch`.
 def batch_generate(
     prompts: List[str],
     model_path: str,
-    batch_size: int = 512,
     n_seq_max: int = 8,
     config: Optional[GenerationConfig] = None,
     **kwargs                                   # GenerationConfig overrides
@@ -895,12 +861,11 @@ class BatchGenerator:
     def __init__(
         self,
         model_path: str,
-        batch_size: int = 512,                 # n_batch: tokens per decode
+        n_batch: int = 512,                    # tokens per decode
         n_ctx: int = 2048,                     # shared by all sequences
         n_gpu_layers: int = -1,
         n_seq_max: int = 8,
         verbose: bool = False,
-        use_pooling: bool = False,             # ignored
     )
 
     def generate_batch(self, prompts: List[str], config: Optional[GenerationConfig] = None) -> List[Response]
@@ -913,11 +878,13 @@ class BatchGenerator:
 
 - `finish_reason` is `stop`, `length` or `cancelled` per sequence.
 
-- More prompts than `n_seq_max` raise `ValueError`. So does `n_seq_max` above `batch_size`.
+- More prompts than `n_seq_max` raise `ValueError`. So does `n_seq_max` above `n_batch`.
+
+- `batch_generate` sizes its generator from `config`: `n_ctx` (default 2048), `n_batch` and `n_gpu_layers`. `kwargs` override a copy of `config`.
 
 - `BatchGenerator` is a context manager; `close()` frees the model.
 
-`BatchRequest(id, prompt, max_tokens=128, temperature=0.7)` and `BatchResponse(id, prompt, response, tokens_generated, time_taken)` are dataclasses. `generate_batch_detailed` reads only `prompt` from each request; `max_tokens` and `temperature` come from `config`.
+`BatchRequest(id, prompt)` and `BatchResponse(id, prompt, response, tokens_generated, time_taken)` are dataclasses. Sampling settings come from `config`.
 
 ```python
 from inferna import BatchGenerator, GenerationConfig
@@ -1085,8 +1052,8 @@ Estimate optimal number of GPU layers for available VRAM.
 def estimate_gpu_layers(
     model_path: str | Path,
     gpu_memory_mb: int | list[int],
-    ctx_size: int = 2048,
-    batch_size: int = 1,
+    n_ctx: int = 2048,
+    n_batch: int = 1,
     n_parallel: int = 1,
     kv_cache_type: str = "f16",
     use_mmap: bool = True,
@@ -1100,9 +1067,9 @@ def estimate_gpu_layers(
 
 - `gpu_memory_mb`: Available VRAM in megabytes; a list gives one value per GPU and fills `tensor_split`
 
-- `ctx_size`: Context window size
+- `n_ctx`: Context window size per sequence
 
-- `batch_size`: Batch size
+- `n_batch`: Tokens per decode; sizes the compute graph, not the KV cache
 
 - `n_parallel`: Number of parallel sequences
 
@@ -1120,7 +1087,7 @@ from inferna import estimate_gpu_layers
 estimate = estimate_gpu_layers(
     model_path="models/llama.gguf",
     gpu_memory_mb=8000,  # 8GB VRAM
-    ctx_size=2048
+    n_ctx=2048
 )
 
 print(f"Recommended GPU layers: {estimate.layers}")
@@ -1136,8 +1103,8 @@ Estimate memory requirements without GPU constraints.
 ```python
 def estimate_memory_usage(
     model_path: str | Path,
-    ctx_size: int = 2048,
-    batch_size: int = 1,
+    n_ctx: int = 2048,
+    n_batch: int = 1,
     verbose: bool = False,
 ) -> dict[str, Any]
 ```
@@ -2421,7 +2388,7 @@ python -m inferna.sd info
 
 **Typing.** The package ships `.pyi` stubs for `inferna._native`, generated by nanobind's stubgen, and `py.typed`.
 
-**Free-threaded CPython.** 3.14t and 3.15t are supported. Importing inferna keeps the GIL disabled. Contexts on one `LlamaModel` decode in parallel on separate threads.
+**Free-threaded CPython.** 3.14t and 3.15t are supported. Importing inferna keeps the GIL disabled. Contexts on one `LlamaModel` decode in parallel on separate threads. Use each whisper and sd object from one thread at a time: their `close()` and scalar getters are not yet guarded against a call running on another thread.
 
 **Concurrent use raises.** These objects raise `RuntimeError` when a second thread, or a callback such as a custom sampler's `apply()`, calls one during a native call:
 

@@ -659,6 +659,7 @@ class TestWhisperState:
         state.close()  # idempotent
         del other  # freed by refcount
         ctx.close()
+        ctx.close()  # idempotent
         with pytest.raises(RuntimeError, match="closed"):
             wh.WhisperState(ctx)
         del state, ctx
@@ -1044,6 +1045,9 @@ class TestVadContext:
                 vad.close()
             with pytest.raises(RuntimeError, match="another thread"):
                 vad.detect_speech(samples)
+            # detect_speech() on another thread resizes the vector probs() reads
+            with pytest.raises(RuntimeError, match="another thread"):
+                vad.probs()
         finally:
             vad._busy_lock.release()
         vad.close()

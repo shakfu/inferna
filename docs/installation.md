@@ -41,24 +41,28 @@ pip install inferna
 
 ### GPU-Accelerated Variants
 
-GPU variants are available on PyPI as separate packages (dynamically linked, Linux x86_64):
+GPU wheels are not on PyPI. Download them from the [GitHub releases](https://github.com/shakfu/inferna/releases) and install the file:
 
 ```bash
-pip install inferna-cuda12   # NVIDIA GPU (CUDA 12.4)
-pip install inferna-rocm     # AMD GPU (ROCm 7.2, requires glibc >= 2.35)
-pip install inferna-sycl     # Intel GPU (oneAPI SYCL 2025.3)
-pip install inferna-vulkan   # Cross-platform GPU (Vulkan)
+pip install ./inferna_cuda12-<version>-cp312-abi3-<platform>.whl
 ```
+
+| Distribution | Backend | Platforms |
+|---|---|---|
+| `inferna-cuda12` | NVIDIA, CUDA 12.4 | Linux x86_64, Windows x86_64 |
+| `inferna-rocm` | AMD, ROCm 7.2 (glibc >= 2.35) | Linux x86_64 |
+| `inferna-sycl` | Intel, oneAPI SYCL 2025.3 | Linux x86_64 |
+| `inferna-vulkan` | Vulkan | Linux x86_64, Windows x86_64 |
 
 All GPU variants install the same `inferna` Python package -- only the compiled backend differs. Install one at a time (they replace each other). GPU variants require the corresponding driver/runtime installed on your system.
 
 ### Wheel formats
 
-- PyPI: one `cp312-abi3` wheel per platform. It imports on Python 3.12 and later with the GIL.
+- PyPI: the `inferna` distribution only, one `cp312-abi3` wheel per platform (CPU on Linux and Windows, Metal on macOS arm64). It imports on Python 3.12 and later with the GIL.
+
+- GitHub release only: the GPU distributions above.
 
 - GitHub release only: free-threaded `cp314t` and `cp315t` wheels for CPU (Linux, Windows) and Metal (macOS arm64), and `cp314t` wheels for CUDA 12.4 (Linux).
-
-- GitHub release only: Windows CUDA 12.4 and Vulkan wheels.
 
 See [README: Python version and wheels](https://github.com/shakfu/inferna#python-version-and-wheels).
 

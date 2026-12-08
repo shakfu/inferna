@@ -7,7 +7,7 @@ for efficient parallel processing.
 Example:
     >>> from inferna.batching import BatchGenerator
     >>>
-    >>> batch_gen = BatchGenerator("models/llama.gguf", batch_size=4)
+    >>> batch_gen = BatchGenerator("models/llama.gguf", n_seq_max=4)
     >>>
     >>> prompts = [
     >>>     "What is 2+2?",
@@ -31,7 +31,7 @@ from . import core
 from .defaults import DEFAULT_N_GPU_LAYERS
 from .utils.platform import resolve_n_threads
 from .llama.llama_cpp import disable_logging
-from .api import GenerationConfig, Response, GenerationStats, _sampler_options
+from .api import GenerationConfig, Response, GenerationStats, _merge_config, _sampler_options
 
 
 @dataclass
@@ -40,8 +40,6 @@ class BatchRequest:
 
     id: int
     prompt: str
-    max_tokens: int = 128
-    temperature: float = 0.7
 
 
 @dataclass
@@ -63,7 +61,7 @@ class BatchGenerator:
     batching capabilities for improved throughput.
 
     Supports context manager protocol for automatic resource cleanup:
-        >>> with BatchGenerator("models/llama.gguf", batch_size=8) as batch_gen:
+        >>> with BatchGenerator("models/llama.gguf", n_seq_max=8) as batch_gen:
         >>>     responses = batch_gen.generate_batch([
         >>>         "What is Python?",
         >>>         "What is Rust?",
@@ -71,7 +69,7 @@ class BatchGenerator:
         >>>     ])
 
     Or explicit cleanup:
-        >>> batch_gen = BatchGenerator("models/llama.gguf", batch_size=8)
+        >>> batch_gen = BatchGenerator("models/llama.gguf", n_seq_max=8)
         >>> try:
         >>>     responses = batch_gen.generate_batch(["What is Python?"])
         >>> finally:
@@ -81,31 +79,28 @@ class BatchGenerator:
     def __init__(
         self,
         model_path: str,
-        batch_size: int = 512,
+        n_batch: int = 512,
         n_ctx: int = 2048,
         n_gpu_layers: int = DEFAULT_N_GPU_LAYERS,
         n_seq_max: int = 8,
         verbose: bool = False,
-        use_pooling: bool = False,
     ):
         """
         Initialize batch generator.
 
         Args:
             model_path: Path to GGUF model file
-            batch_size: Maximum tokens per decode (n_batch)
+            n_batch: Maximum tokens per decode
             n_ctx: Context window size, shared by all sequences
             n_gpu_layers: Number of layers to offload to GPU
             n_seq_max: Maximum number of parallel sequences (default: 8)
             verbose: Print detailed information
-            use_pooling: Ignored; kept for compatibility. inferna.core manages its own batch.
         """
         self.model_path = model_path
-        self.batch_size = batch_size
+        self.n_batch = n_batch
         self.n_ctx = n_ctx
         self.n_seq_max = n_seq_max
         self.verbose = verbose
-        self.use_pooling = use_pooling
 
         if not verbose:
             disable_logging()
@@ -118,7 +113,7 @@ class BatchGenerator:
         self.session: Optional[core.Session] = core.Session(
             self.model,
             n_ctx=n_ctx,
-            n_batch=batch_size,
+            n_batch=n_batch,
             n_seq_max=n_seq_max,
             n_threads=threads,
             n_threads_batch=threads,
@@ -126,7 +121,7 @@ class BatchGenerator:
         self._closed = False
 
         if self.verbose:
-            print(f"Model loaded with context size {n_ctx}, batch size {batch_size}")
+            print(f"Model loaded with context size {n_ctx}, batch size {n_batch}")
 
     def close(self) -> None:
         """
@@ -235,6 +230,7 @@ class BatchGenerator:
 
         config = config or GenerationConfig()
         assert self.session is not None
+        self.session.set_threads(config.n_threads, config.n_threads_batch)
         results = self.session.generate_batch(
             prompts,
             _sampler_options(config),
@@ -322,7 +318,6 @@ class BatchGenerator:
 def batch_generate(
     prompts: List[str],
     model_path: str,
-    batch_size: int = 512,
     n_seq_max: int = 8,
     config: Optional[GenerationConfig] = None,
     **kwargs: Any,
@@ -333,10 +328,11 @@ def batch_generate(
     Args:
         prompts: List of input prompts
         model_path: Path to GGUF model file
-        batch_size: Maximum batch size
         n_seq_max: Maximum number of parallel sequences (default: 8)
-        config: Generation configuration
-        **kwargs: Additional config parameters
+        config: Generation configuration. ``n_ctx`` (default 2048), ``n_batch``,
+            ``n_gpu_layers`` and the thread counts size the generator.
+        **kwargs: Per-field overrides on a copy of ``config``. Unknown
+            names raise ``TypeError``.
 
     Returns:
         List of Response objects. Each Response can be used as a string.
@@ -348,13 +344,12 @@ def batch_generate(
         >>>     print(r)  # Works like a string
         >>>     print(r.stats)  # Access statistics
     """
-    # Merge config with kwargs
-    if config is None:
-        config = GenerationConfig(**kwargs)
-    else:
-        for key, value in kwargs.items():
-            if hasattr(config, key):
-                setattr(config, key, value)
-
-    with BatchGenerator(model_path, batch_size=batch_size, n_seq_max=n_seq_max) as generator:
+    config = _merge_config(config, kwargs)
+    with BatchGenerator(
+        model_path,
+        n_batch=config.n_batch,
+        n_ctx=config.n_ctx or 2048,
+        n_gpu_layers=config.n_gpu_layers,
+        n_seq_max=n_seq_max,
+    ) as generator:
         return generator.generate_batch(prompts, config)

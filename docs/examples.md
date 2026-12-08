@@ -304,7 +304,7 @@ if __name__ == "__main__":
     estimate = estimate_gpu_layers(
         model_path=MODEL,
         gpu_memory_mb=8000,
-        ctx_size=2048
+        n_ctx=2048
     )
 
     print(f"Model: {MODEL}")

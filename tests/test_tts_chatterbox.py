@@ -49,7 +49,7 @@ def test_default_voice_speaks(tmp_path):
 
     wavs = []
     for kwargs in ({}, {"voice": "default"}):
-        with MtmdTTSGenerator(str(MODEL), str(MMPROJ), ngl=99, seed=1234, **kwargs) as gen:
+        with MtmdTTSGenerator(str(MODEL), str(MMPROJ), n_gpu_layers=99, seed=1234, **kwargs) as gen:
             assert gen.speaker is not None and gen.speaker.is_voice
             wavs.append(gen.generate(TEXT))
         del gen
@@ -72,7 +72,7 @@ def test_speaker_file_replaces_voice():
     speaker = ROOT / "tests" / "samples" / "jfk.wav"
     wavs = []
     for kwargs in ({}, {"speaker_file": str(speaker)}):
-        with MtmdTTSGenerator(str(MODEL), str(MMPROJ), ngl=99, seed=1234, **kwargs) as gen:
+        with MtmdTTSGenerator(str(MODEL), str(MMPROJ), n_gpu_layers=99, seed=1234, **kwargs) as gen:
             wavs.append(gen.generate(TEXT))
             is_voice = gen.speaker.is_voice
         del gen

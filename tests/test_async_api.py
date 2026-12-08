@@ -75,20 +75,11 @@ class TestAsyncLLM:
     async def test_generate(self):
         """Test async generation."""
         with patch.object(LLM, "__init__", return_value=None):
-            with patch.object(LLM, "generate_with_stats", return_value="Hello world") as mock_gen:
+            with patch.object(LLM, "_complete", return_value="Hello world") as mock_gen:
                 llm = AsyncLLM("model.gguf")
                 result = await llm("Test prompt")
                 assert result == "Hello world"
                 mock_gen.assert_called_once()
-
-    @pytest.mark.asyncio
-    async def test_generate_method(self):
-        """Test explicit generate method."""
-        with patch.object(LLM, "__init__", return_value=None):
-            with patch.object(LLM, "generate_with_stats", return_value="Response") as mock_gen:
-                llm = AsyncLLM("model.gguf")
-                result = await llm.generate("Test prompt")
-                assert result == "Response"
 
     @pytest.mark.asyncio
     async def test_generate_with_kwargs(self):
@@ -98,7 +89,7 @@ class TestAsyncLLM:
             # Mock config
             llm._llm.config = GenerationConfig()
 
-            with patch.object(LLM, "generate_with_stats", return_value="Result") as mock_gen:
+            with patch.object(LLM, "_complete", return_value="Result") as mock_gen:
                 result = await llm("Prompt", temperature=0.5)
                 assert result == "Result"
                 # Check that config was built with override
@@ -129,20 +120,6 @@ class TestAsyncLLM:
             llm = AsyncLLM("model.gguf")
             llm._llm.model_path = "test/path.gguf"
             assert llm.model_path == "test/path.gguf"
-
-    @pytest.mark.asyncio
-    async def test_generate_with_stats(self):
-        """Test generate_with_stats method."""
-        from inferna.api import GenerationStats
-
-        stats = GenerationStats(prompt_tokens=10, generated_tokens=20, total_time=1.0, tokens_per_second=20.0)
-
-        with patch.object(LLM, "__init__", return_value=None):
-            with patch.object(LLM, "generate_with_stats", return_value=("Result", stats)):
-                llm = AsyncLLM("model.gguf")
-                text, returned_stats = await llm.generate_with_stats("Prompt")
-                assert text == "Result"
-                assert returned_stats.generated_tokens == 20
 
     @pytest.mark.asyncio
     async def test_build_config(self):

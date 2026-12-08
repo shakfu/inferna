@@ -63,7 +63,7 @@ def test_tts_generation(tmp_path):
         cts_model_path=str(VOCODER),
         n_ctx=8192,
         n_batch=8192,
-        ngl=99,
+        n_gpu_layers=99,
         n_predict=1000,
         use_guide_tokens=True,
     )
@@ -87,4 +87,4 @@ def test_rejects_outetts_1():
     if not found or not VOCODER.exists():
         pytest.skip("needs an OuteTTS 1.0 model and WavTokenizer-Large-75-F16.gguf")
     with pytest.raises(ValueError, match="OuteTTS 0.2/0.3"):
-        TTSGenerator(str(found[0]), str(VOCODER), n_ctx=512, n_batch=512, ngl=0)
+        TTSGenerator(str(found[0]), str(VOCODER), n_ctx=512, n_batch=512, n_gpu_layers=0)

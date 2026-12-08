@@ -158,7 +158,7 @@ class Embedder:
             n_ctx: Context size (should match model's training)
             n_batch: Batch size for processing
             n_gpu_layers: GPU layers (-1 = all, 0 = CPU only)
-            pooling: Pooling strategy: "mean", "cls", "last", "none", or a PoolingType
+            pooling: Pooling strategy: "mean", "cls", "last", or a PoolingType other than NONE
             normalize: Whether to L2-normalize output vectors
             verbose: Whether to print model loading info
             cache_size: Max number of embeddings to cache (0 = disabled)
@@ -177,11 +177,12 @@ class Embedder:
 
         # Parse pooling type
         pooling_map = {
-            "none": PoolingType.NONE,
             "mean": PoolingType.MEAN,
             "cls": PoolingType.CLS,
             "last": PoolingType.LAST,
         }
+        if pooling == PoolingType.NONE:
+            raise ValueError("PoolingType.NONE (per-token embeddings) is not supported; use mean, cls or last")
         if isinstance(pooling, PoolingType):
             self._pooling_type = pooling
         elif isinstance(pooling, str) and pooling.lower() in pooling_map:
@@ -191,10 +192,7 @@ class Embedder:
                 f"Invalid pooling type: {pooling!r}. Must be a PoolingType or one of: {list(pooling_map.keys())}"
             )
 
-        # NONE pools by mean, as before
-        pooling_name = {PoolingType.NONE: "mean", PoolingType.MEAN: "mean", PoolingType.CLS: "cls"}.get(
-            self._pooling_type, "last"
-        )
+        pooling_name = {PoolingType.MEAN: "mean", PoolingType.CLS: "cls"}.get(self._pooling_type, "last")
         self._model = core.Model(model_path, n_gpu_layers=n_gpu_layers)
         self._emb = core.Embedder(self._model, n_ctx=n_ctx, n_batch=n_batch, pooling=pooling_name, normalize=normalize)
         self._n_embd = self._emb.n_embd
@@ -219,7 +217,6 @@ class Embedder:
     def pooling(self) -> str:
         """Return current pooling strategy name."""
         pooling_names = {
-            PoolingType.NONE: "none",
             PoolingType.MEAN: "mean",
             PoolingType.CLS: "cls",
             PoolingType.LAST: "last",

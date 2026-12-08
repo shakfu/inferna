@@ -211,8 +211,8 @@ def projector_memory_requirements(metadata: Dict[str, Any]) -> int:
 def estimate_gpu_layers(
     model_path: Union[str, Path],
     gpu_memory_mb: Union[int, List[int]],
-    ctx_size: int = 2048,
-    batch_size: int = 1,
+    n_ctx: int = 2048,
+    n_batch: int = 1,
     n_parallel: int = 1,
     kv_cache_type: str = "f16",
     use_mmap: bool = True,
@@ -223,8 +223,8 @@ def estimate_gpu_layers(
     Args:
         model_path: Path to the GGUF model file
         gpu_memory_mb: Available GPU memory in MB (int for single GPU, list for multi-GPU)
-        ctx_size: Context size for inference
-        batch_size: Batch size for inference
+        n_ctx: Context size per sequence
+        n_batch: Tokens per decode; sizes the compute graph, not the KV cache
         n_parallel: Number of parallel sequences
         kv_cache_type: KV cache precision ('f16' or 'f32')
         use_mmap: Whether to use memory mapping
@@ -241,7 +241,7 @@ def estimate_gpu_layers(
         Quantized size = base_size * quantization_factor
 
     KV cache per layer:
-        Size = n_ctx * batch_size * n_parallel * n_embd * precision_bytes * 2 (K and V)
+        Size = n_ctx * n_parallel * n_embd * precision_bytes * 2 (K and V)
         - f16: 2 bytes per element
         - f32: 4 bytes per element
     """
@@ -256,12 +256,12 @@ def estimate_gpu_layers(
         logger.error("Invalid GPU memory: %d MB", gpu_memory_mb)
         return MemoryEstimate(layers=0, graph_size=0, vram=0, vram_kv=0, total_size=0)
 
-    if ctx_size <= 0:
-        logger.error("Invalid context size: %d", ctx_size)
+    if n_ctx <= 0:
+        logger.error("Invalid context size: %d", n_ctx)
         return MemoryEstimate(layers=0, graph_size=0, vram=0, vram_kv=0, total_size=0)
 
-    if batch_size <= 0:
-        logger.error("Invalid batch size: %d", batch_size)
+    if n_batch <= 0:
+        logger.error("Invalid batch size: %d", n_batch)
         return MemoryEstimate(layers=0, graph_size=0, vram=0, vram_kv=0, total_size=0)
 
     # Load model metadata
@@ -279,19 +279,19 @@ def estimate_gpu_layers(
     file_type = metadata.get("general.file_type", 1)
 
     # Adjust context size to not exceed training context
-    n_ctx = min(ctx_size, n_ctx_train)
-    if ctx_size > n_ctx_train:
+    requested_ctx, n_ctx = n_ctx, min(n_ctx, n_ctx_train)
+    if requested_ctx > n_ctx_train:
         logger.warning(
-            "Requested context size %d exceeds training context %d, clamping to %d", ctx_size, n_ctx_train, n_ctx
+            "Requested context size %d exceeds training context %d, clamping to %d", requested_ctx, n_ctx_train, n_ctx
         )
 
     # KV cache size per layer formula:
-    # Size = n_ctx * batch * n_parallel * n_embd * bytes_per_element * 2 (K and V tensors)
+    # Size = n_ctx * n_parallel * n_embd * bytes_per_element * 2 (K and V tensors)
     # f16 = 2 bytes, f32 = 4 bytes (multiplier of 1 or 2 relative to f16 baseline)
     BYTES_PER_F16 = 2
     kv_precision_multiplier = 2 if kv_cache_type == "f32" else 1  # f32 is 2x f16
     kv_cache_size_per_layer = (
-        n_ctx * batch_size * n_parallel * n_embd * BYTES_PER_F16 * kv_precision_multiplier * 2  # K and V
+        n_ctx * n_parallel * n_embd * BYTES_PER_F16 * kv_precision_multiplier * 2  # K and V
     )
 
     # Calculate graph memory requirements
@@ -304,7 +304,7 @@ def estimate_gpu_layers(
         n_head_kv=n_head_kv,
         n_vocab=n_vocab,
         n_ctx=n_ctx,
-        n_batch=batch_size,
+        n_batch=n_batch,
         f16_kv=(kv_cache_type == "f16"),
         offload_kqv=True,
         flash_attn=False,
@@ -408,14 +408,14 @@ def estimate_gpu_layers(
 
 
 def estimate_memory_usage(
-    model_path: Union[str, Path], ctx_size: int = 2048, batch_size: int = 1, verbose: bool = False
+    model_path: Union[str, Path], n_ctx: int = 2048, n_batch: int = 1, verbose: bool = False
 ) -> Dict[str, Any]:
     """Quick memory usage estimation without GPU constraints.
 
     Args:
         model_path: Path to the GGUF model file
-        ctx_size: Context size for inference
-        batch_size: Batch size for inference
+        n_ctx: Context size
+        n_batch: Tokens per decode; sizes the compute graph, not the KV cache
         verbose: Enable verbose output
 
     Returns:
@@ -431,12 +431,12 @@ def estimate_memory_usage(
         Model params = n_layer * (attention + FFN) + output layer
     """
     # Input validation
-    if ctx_size <= 0:
-        logger.error("Invalid context size: %d", ctx_size)
+    if n_ctx <= 0:
+        logger.error("Invalid context size: %d", n_ctx)
         return {"error": "Invalid context size"}
 
-    if batch_size <= 0:
-        logger.error("Invalid batch size: %d", batch_size)
+    if n_batch <= 0:
+        logger.error("Invalid batch size: %d", n_batch)
         return {"error": "Invalid batch size"}
 
     metadata = dump_metadata_json(model_path)
@@ -450,12 +450,12 @@ def estimate_memory_usage(
     file_type = metadata.get("general.file_type", 1)
     architecture = metadata.get("general.architecture", "llama")
 
-    # KV cache formula: n_layer * n_ctx * batch * n_embd * bytes_per_element * 2 (K and V)
+    # KV cache formula: n_layer * n_ctx * n_embd * bytes_per_element * 2 (K and V)
     # f16: 2 bytes per element, f32: 4 bytes per element
     BYTES_PER_F16 = 2
     BYTES_PER_F32 = 4
-    kv_cache_f16 = n_layer * ctx_size * batch_size * n_embd * BYTES_PER_F16 * 2  # K and V
-    kv_cache_f32 = n_layer * ctx_size * batch_size * n_embd * BYTES_PER_F32 * 2  # K and V
+    kv_cache_f16 = n_layer * n_ctx * n_embd * BYTES_PER_F16 * 2  # K and V
+    kv_cache_f32 = n_layer * n_ctx * n_embd * BYTES_PER_F32 * 2  # K and V
 
     graph_mem = graph_size(
         architecture=architecture,
@@ -465,8 +465,8 @@ def estimate_memory_usage(
         n_head=n_head,
         n_head_kv=n_head_kv,
         n_vocab=n_vocab,
-        n_ctx=ctx_size,
-        n_batch=batch_size,
+        n_ctx=n_ctx,
+        n_batch=n_batch,
     )
 
     # Model parameter estimation formula:
@@ -520,7 +520,7 @@ def estimate_memory_usage(
         print("Model size estimates:")
         for precision, size in result["model_size_mb"].items():
             print(f"  {precision}: {size} MB")
-        print(f"KV cache (ctx={ctx_size}, batch={batch_size}):")
+        print(f"KV cache (ctx={n_ctx}):")
         for precision, size in result["kv_cache_mb"].items():
             print(f"  {precision}: {size} MB")
         print(f"Graph memory: {result['graph_mb']} MB")
@@ -633,7 +633,7 @@ Examples:
     try:
         # Always show memory overview
         overview = estimate_memory_usage(
-            model_path=model_path, ctx_size=args.ctx_size, batch_size=args.batch_size, verbose=args.verbose
+            model_path=model_path, n_ctx=args.ctx_size, n_batch=args.batch_size, verbose=args.verbose
         )
 
         print("=== Memory Overview ===")
@@ -647,7 +647,7 @@ Examples:
             print(f"  {precision.upper()}: {size_mb:,} MB ({format_bytes(size_mb * 1024 * 1024)})")
         print()
 
-        print(f"KV cache (ctx={args.ctx_size}, batch={args.batch_size}):")
+        print(f"KV cache (ctx={args.ctx_size}):")
         for precision, size_mb in overview["kv_cache_mb"].items():
             print(f"  {precision.upper()}: {size_mb:,} MB ({format_bytes(size_mb * 1024 * 1024)})")
         print()
@@ -664,8 +664,8 @@ Examples:
             estimate = estimate_gpu_layers(
                 model_path=model_path,
                 gpu_memory_mb=gpu_memory,
-                ctx_size=args.ctx_size,
-                batch_size=args.batch_size,
+                n_ctx=args.ctx_size,
+                n_batch=args.batch_size,
                 n_parallel=args.n_parallel,
                 kv_cache_type=args.kv_cache_type,
                 verbose=args.verbose,

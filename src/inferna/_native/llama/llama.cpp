@@ -638,6 +638,7 @@ struct LlamaSamplerW {
     bool owner = true;
     std::vector<llama_token_data> cur;  // candidate buffer reused across sample()
     nb::object parent;       // owning chain, for a chain_get() view
+    std::atomic<int> n_views{0};  // live chain_get() views; chain_remove() refuses while > 0
     // Serial of the context this chain was attached to for backend sampling.
     // llama.cpp initialises the chain for that context's graph and never
     // resets it, so the binding lasts for the chain's life.
@@ -660,6 +661,7 @@ struct LlamaSamplerW {
     }
     LlamaSamplerW() = default;  // used by clone()
     ~LlamaSamplerW() {
+        if (parent.is_valid()) nb::cast<LlamaSamplerW&>(parent).n_views--;
         if (ptr && owner) { llama_sampler_free(ptr); ptr = nullptr; }
     }
     LlamaSamplerW(const LlamaSamplerW&) = delete;
@@ -2310,6 +2312,11 @@ void inferna::init_llama(nb::module_& m) {
                     throw std::invalid_argument(
                         "set_adapters_lora: adapter handle is null or freed");
                 }
+                // llama.cpp keeps the raw pointer; another model frees it on destruction.
+                if (!w->model_obj.is(s.model_obj)) {
+                    throw std::invalid_argument(
+                        "set_adapters_lora: adapter was loaded for another model");
+                }
                 ptrs.push_back(w->ptr);
             }
             std::vector<float> scales_copy(scales);
@@ -2383,10 +2390,12 @@ void inferna::init_llama(nb::module_& m) {
            "Load a session file; returns its tokens. max_n_tokens defaults to n_ctx.")
         .def("get_state_seq_size", [](LlamaContextW& s, int seq_id, uint32_t flags){
             inferna::Use use(s);
+            s.check_seq(seq_id, true);
             return llama_state_seq_get_size_ext(s.ptr, seq_id, flags);
         }, "seq_id"_a, "flags"_a = 0)
         .def("get_state_seq_data", [](LlamaContextW& s, int seq_id, uint32_t flags){
             inferna::Use use(s);
+            s.check_seq(seq_id, true);
             std::vector<uint8_t> buf(llama_state_seq_get_size_ext(s.ptr, seq_id, flags));
             size_t n;
             {
@@ -2398,6 +2407,7 @@ void inferna::init_llama(nb::module_& m) {
            "Serialize one sequence's KV cache. flags: LLAMA_STATE_SEQ_FLAGS_*.")
         .def("set_state_seq_data", [](LlamaContextW& s, nb::bytes data, int dest_seq_id, uint32_t flags){
             inferna::Use use(s);
+            s.check_seq(dest_seq_id, true);
             size_t n;
             {
                 nb::gil_scoped_release rel;
@@ -2411,6 +2421,7 @@ void inferna::init_llama(nb::module_& m) {
         .def("save_state_seq_file", [](LlamaContextW& s, const std::string& path, int seq_id,
                                        const std::vector<llama_token>& tokens){
             inferna::Use use(s);
+            s.check_seq(seq_id, true);
             size_t n;
             {
                 nb::gil_scoped_release rel;
@@ -2423,6 +2434,7 @@ void inferna::init_llama(nb::module_& m) {
         .def("load_state_seq_file", [](LlamaContextW& s, const std::string& path, int dest_seq_id,
                                        std::optional<size_t> max_n_tokens){
             inferna::Use use(s);
+            s.check_seq(dest_seq_id, true);
             std::vector<llama_token> tokens(max_n_tokens ? *max_n_tokens : llama_n_ctx(s.ptr));
             size_t n = 0, read;
             {
@@ -2772,11 +2784,15 @@ void inferna::init_llama(nb::module_& m) {
             w->ptr = llama_sampler_chain_get(s.ptr, i);
             w->owner = false;  // the chain frees it
             w->parent = self_obj;
+            s.n_views++;
             return inferna::own(w);
         }, "i"_a, "Link i as a view owned by this chain.")
         .def("chain_remove", [](LlamaSamplerW& s, int i){
             inferna::BusyScope busy(sampler_busy(s), LlamaSamplerW::kBusyMsg);
             check_modifiable_chain(s);
+            // A view holds a raw link pointer that the removed link's new owner may free.
+            if (s.n_views > 0) throw std::runtime_error(
+                "chain_remove: delete the views returned by chain_get() first");
             int n = llama_sampler_chain_n(s.ptr);
             if (i < 0) i += n;
             if (i < 0 || i >= n) throw nb::index_error(

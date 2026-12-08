@@ -162,7 +162,7 @@ class TestMemoryEstimationErrors:
 
         # Should raise or clamp to valid value
         try:
-            result = estimate_memory_usage("nonexistent.gguf", ctx_size=-100, batch_size=512)
+            result = estimate_memory_usage("nonexistent.gguf", n_ctx=-100, n_batch=512)
             # If it succeeds, context should have been clamped
         except (ValueError, OSError, FileNotFoundError):
             pass  # Expected
@@ -738,7 +738,7 @@ class TestBatchSizeBoundary:
 
         gen = BatchGenerator(
             model_path=model_path,
-            batch_size=8,  # Very small
+            n_batch=8,  # Very small
             n_seq_max=1,
             verbose=False,
         )

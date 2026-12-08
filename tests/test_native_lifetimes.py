@@ -53,6 +53,23 @@ def test_sampler_links_keep_vocab_alive(model_path):
     gc.collect()
 
 
+def test_chain_remove_refused_while_view_alive():
+    """A chain_get() view holds the raw link pointer; removing the link would
+    let its new owner free memory the view still reads."""
+    sampler = cy.LlamaSampler()
+    sampler.add_top_k(40)
+    sampler.add_greedy()
+    view = sampler.chain_get(0)
+    with pytest.raises(RuntimeError, match="chain_get"):
+        sampler.chain_remove(0)
+    assert view.name() == "top-k"
+    del view
+    gc.collect()
+    link = sampler.chain_remove(0)
+    assert link.name() == "top-k"
+    assert len(sampler) == 1
+
+
 def test_grammar_sampler_outlives_its_model_reference(model_path):
     sampler = cy.LlamaSampler()
     sampler.add_grammar(cy.LlamaModel(model_path, verbose=False).get_vocab(), GRAMMAR, "root")

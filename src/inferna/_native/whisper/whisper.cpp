@@ -799,10 +799,10 @@ void inferna::init_whisper(nb::module_& m) {
         .def_prop_ro("_busy_lock", [](WhisperContextW& s){ return s.busy_lock; })
         .def("_try_acquire_busy", &WhisperContextW::try_acquire_busy)
         .def("close", [](WhisperContextW& s){
-            s.ensure_valid();
             // a running full() or encode() holds the lock
             inferna::BusyGuard guard(s.busy_lock, WhisperContextW::kBusyMsg);
             nb::ft_lock_guard g(s.life_mu);
+            if (!s.ctx) return;  // already closed
             if (s.n_states) throw std::runtime_error(
                 "WhisperContext still has " + std::to_string(s.n_states) +
                 " open WhisperState(s); close or delete them first");
@@ -991,6 +991,8 @@ void inferna::init_whisper(nb::module_& m) {
             run_locked(s, [&]{ whisper_vad_reset_state(ctx); return 0; });
         })
         .def("probs", [](WhisperVadContextW& s) {
+            // detect_speech() resizes the vector with the GIL released
+            inferna::BusyGuard guard(s.busy_lock, WhisperVadContextW::kBusyMsg);
             whisper_vad_context* ctx = s.get();
             size_t n = (size_t) whisper_vad_n_probs(ctx);
             return inferna::owned_memview(whisper_vad_probs(ctx), {n});

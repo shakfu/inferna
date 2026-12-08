@@ -505,14 +505,14 @@ from inferna import estimate_gpu_layers, estimate_memory_usage
 estimate = estimate_gpu_layers(
     model_path="models/llama.gguf",
     gpu_memory_mb=8000,
-    ctx_size=2048
+    n_ctx=2048
 )
 
 print(f"Recommended GPU layers: {estimate.layers}")
 print(f"Est. VRAM: {estimate.vram / 1024**2:.0f} MB (KV: {estimate.vram_kv / 1024**2:.0f} MB)")
 
 # Size estimates by precision, without a GPU limit
-info = estimate_memory_usage("models/llama.gguf", ctx_size=2048, batch_size=512)
+info = estimate_memory_usage("models/llama.gguf", n_ctx=2048, n_batch=512)
 
 print(f"Model size (q8_0): {info['model_size_mb']['q8_0']} MB")
 print(f"KV cache (f16): {info['kv_cache_mb']['f16']} MB")

@@ -14,6 +14,7 @@ from typing import Any, List, Optional, cast
 
 from . import llama_cpp as cy
 from .token_decoder import TokenDecoder
+from ..defaults import LLAMA_DEFAULT_SEED
 from ..utils.platform import resolve_n_threads
 
 
@@ -75,10 +76,8 @@ class LlamaCLI:
     def _print_usage(self, prog_name: str) -> None:
         """Print usage information."""
         print("\nexample usage:\n")
-        print(
-            f'\n  text generation:     {prog_name} -m your_model.gguf -p "I believe the meaning of life is" -n 128 --no-cnv\n'
-        )
-        print(f'\n  chat (conversation): {prog_name} -m your_model.gguf --sys "You are a helpful assistant"\n')
+        print(f'\n  text generation: {prog_name} -m your_model.gguf -p "I believe the meaning of life is" -n 128\n')
+        print(f"\n  interactive:     {prog_name} -m your_model.gguf -i\n")
         print()
 
     def _parse_args(self) -> argparse.Namespace:
@@ -90,20 +89,6 @@ class LlamaCLI:
 
         # Model parameters
         parser.add_argument("-m", "--model", type=str, required=True, help="model path")
-        parser.add_argument("--lora", type=str, default="", help="apply LoRA adapter (implies --no-mmap)")
-        parser.add_argument(
-            "--lora-scaled",
-            type=str,
-            nargs=2,
-            metavar=("PATH", "SCALE"),
-            help="apply LoRA adapter with user defined scaling S (implies --no-mmap)",
-        )
-        parser.add_argument(
-            "--lora-base",
-            type=str,
-            default="",
-            help="optional model to use as a base for the layers modified by the LoRA adapter",
-        )
 
         # Context parameters
         parser.add_argument(
@@ -120,12 +105,6 @@ class LlamaCLI:
             type=int,
             default=0,
             help="number of tokens to keep from the initial prompt (default: 0, -1 = all)",
-        )
-        parser.add_argument("--chunks", type=int, default=-1, help="max number of chunks to process (-1 = unlimited)")
-        parser.add_argument("--grp-attn-n", type=int, default=1, help="group-attention factor (default: 1)")
-        parser.add_argument("--grp-attn-w", type=int, default=512, help="group-attention width (default: 512)")
-        parser.add_argument(
-            "--print-freq", type=int, default=-1, help="print token count every N tokens (-1 = disabled)"
         )
 
         # RoPE parameters
@@ -154,19 +133,6 @@ class LlamaCLI:
         parser.add_argument(
             "-ngl", "--n-gpu-layers", type=int, default=-1, help="number of layers to store in VRAM (-1 = use default)"
         )
-        parser.add_argument(
-            "--main-gpu", type=int, default=0, help="the GPU that is used for scratch and small tensors"
-        )
-        parser.add_argument(
-            "--tensor-split", type=str, default="", help="how split tensors should be distributed across GPUs"
-        )
-        parser.add_argument(
-            "--split-mode",
-            type=str,
-            default="layer",
-            choices=["none", "layer", "row"],
-            help="how to split the model across GPUs",
-        )
 
         # CPU parameters
         parser.add_argument(
@@ -182,12 +148,6 @@ class LlamaCLI:
             type=int,
             default=-1,
             help="number of threads to use during batch and prompt processing, -1 = physical cores (default: -1)",
-        )
-        parser.add_argument(
-            "--threads-batch-infer",
-            type=int,
-            default=-1,
-            help="number of threads to use during batch inference (default: same as --threads-batch)",
         )
         parser.add_argument(
             "--no-mmap",
@@ -210,9 +170,6 @@ class LlamaCLI:
         parser.add_argument("--top-k", type=int, default=40, help="top-k sampling (default: 40, 0 = disabled)")
         parser.add_argument("--top-p", type=float, default=0.95, help="top-p sampling (default: 0.95, 1.0 = disabled)")
         parser.add_argument("--min-p", type=float, default=0.05, help="min-p sampling (default: 0.05, 0.0 = disabled)")
-        parser.add_argument(
-            "--tfs", type=float, default=1.0, help="tail free sampling, parameter z (default: 1.0, 1.0 = disabled)"
-        )
         parser.add_argument(
             "--typical",
             type=float,
@@ -255,13 +212,6 @@ class LlamaCLI:
         parser.add_argument(
             "--mirostat-ent", type=float, default=5.0, help="Mirostat target entropy, parameter tau (default: 5.0)"
         )
-        parser.add_argument(
-            "-l",
-            "--logit-bias",
-            type=str,
-            default="",
-            help="modifies the likelihood of token appearing in the completion",
-        )
         parser.add_argument("--temp", type=float, default=0.8, help="temperature (default: 0.8)")
         parser.add_argument("--seed", type=int, default=-1, help="random seed (default: -1, use random seed for < 0)")
 
@@ -274,15 +224,6 @@ class LlamaCLI:
             action="store_true",
             help="process prompt escapes sequences (\\n, \\r, \\t, \\', \\\", \\\\)",
         )
-        parser.add_argument("--prompt-cache", type=str, default="", help="path to file for caching evaluated prompt")
-        parser.add_argument(
-            "--prompt-cache-all",
-            action="store_true",
-            help="if specified, a user is able to save/load prompt cache to/from a file",
-        )
-        parser.add_argument(
-            "--prompt-cache-ro", action="store_true", help="open the prompt cache read-only and do not update it"
-        )
         parser.add_argument("--verbose-prompt", action="store_true", help="print prompt before generation")
 
         # Interactive parameters
@@ -291,58 +232,17 @@ class LlamaCLI:
             "--interactive-first", action="store_true", help="run in interactive mode and wait for input right away"
         )
         parser.add_argument(
-            "-ins", "--instruct", action="store_true", help="run in instruction mode (use with Alpaca models)"
-        )
-        parser.add_argument(
-            "--multiline-input",
-            action="store_true",
-            help="allows you to write or paste multiple lines without ending each in '\\'",
-        )
-        parser.add_argument(
-            "--simple-io", action="store_true", help="improves compatibility with subprocesses and limited consoles"
-        )
-        parser.add_argument(
-            "--color", action="store_true", help="colorise output to distinguish prompt and user input from generations"
-        )
-        parser.add_argument(
-            "-r",
-            "--reverse-prompt",
-            type=str,
-            default="",
-            help="stop generation at PROMPT, return control in interactive mode",
-        )
-        parser.add_argument(
             "--in-prefix", type=str, default="", help="string to prefix user inputs with (default: empty)"
         )
         parser.add_argument(
             "--in-suffix", type=str, default="", help="string to suffix after user inputs with (default: empty)"
         )
-        parser.add_argument("--in-prefix-bos", action="store_true", help="prefix BOS to user inputs")
         parser.add_argument("--display-prompt", action="store_true", help="print the prompt before generation")
-
-        # Chat parameters
-        parser.add_argument("--chat-template", type=str, default="", help="chat template to use")
-        parser.add_argument("--sys", "--system-prompt", type=str, default="", help="system prompt")
-        parser.add_argument(
-            "-cnv", "--conversation", action="store_true", help="enable conversation mode (default: auto)"
-        )
-        parser.add_argument("--no-cnv", action="store_true", help="disable conversation mode")
-        parser.add_argument("--single-turn", action="store_true", help="disable conversation mode for a single turn")
 
         # Other parameters
         parser.add_argument("--embedding", action="store_true", help="run in embedding mode")
         parser.add_argument("--no-display-prompt", action="store_true", help="don't print prompt")
-        parser.add_argument("--ctx-shift", action="store_true", help="enable context shifting")
-        parser.add_argument("--no-cache", action="store_true", help="disable KV cache")
-        parser.add_argument("--no-kv-offload", action="store_true", help="disable KV offload")
-        parser.add_argument("--no-flash-attn", action="store_true", help="disable flash attention")
         parser.add_argument("--no-perf", action="store_true", help="disable performance metrics")
-        parser.add_argument("--timing", action="store_true", help="print timing information")
-        parser.add_argument("--log-disable", action="store_true", help="disable all logs")
-        parser.add_argument("--log-enable", action="store_true", help="explicitly enable logs")
-        parser.add_argument("--log-file", type=str, default="", help="specify a log filename (without extension)")
-        parser.add_argument("--log-new", action="store_true", help="don't resume previous logging")
-        parser.add_argument("--log-append", action="store_true", help="don't truncate the old log file")
 
         return parser.parse_args()
 
@@ -400,13 +300,42 @@ class LlamaCLI:
         self.sampler = cy.LlamaSampler(sampler_params)
         self.sampler.add_suppress_tokens(self.vocab)
 
-        # Add sampling methods - start with greedy for simplicity
-        self.sampler.add_greedy()
+        self._add_sampling(args)
 
         print(f"sampler seed: {self.sampler.get_seed()}")
         print(
             f"generate: n_ctx = {self.ctx.n_ctx}, n_batch = {args.batch_size}, n_predict = {args.n_predict}, n_keep = {args.keep}"
         )
+
+    def _add_sampling(self, args: argparse.Namespace) -> None:
+        """Build the sampler chain from the sampling flags, in llama.cpp's order."""
+        assert self.sampler is not None and self.ctx is not None and self.vocab is not None
+        seed = LLAMA_DEFAULT_SEED if args.seed < 0 else args.seed
+        last_n = self.ctx.n_ctx if args.repeat_last_n == -1 else args.repeat_last_n
+        n_vocab = self.vocab.n_vocab
+        if args.repeat_penalty != 1.0 or args.frequency_penalty != 0.0 or args.presence_penalty != 0.0:
+            self.sampler.add_penalties(
+                n_vocab, last_n, args.repeat_penalty, args.frequency_penalty, args.presence_penalty
+            )
+        if args.temp <= 0:
+            self.sampler.add_greedy()
+        elif args.mirostat == 1:
+            self.sampler.add_temp(args.temp)
+            self.sampler.add_mirostat(n_vocab, seed, args.mirostat_ent, args.mirostat_lr, 100)
+        elif args.mirostat == 2:
+            self.sampler.add_temp(args.temp)
+            self.sampler.add_mirostat_v2(seed, args.mirostat_ent, args.mirostat_lr)
+        else:
+            if args.top_k > 0:
+                self.sampler.add_top_k(args.top_k)
+            if args.typical < 1.0:
+                self.sampler.add_typical(args.typical, 1)
+            if args.top_p < 1.0:
+                self.sampler.add_top_p(args.top_p, 1)
+            if args.min_p > 0.0:
+                self.sampler.add_min_p(args.min_p, 1)
+            self.sampler.add_temp(args.temp)
+            self.sampler.add_dist(seed)
 
     def _load_prompt(self, args: argparse.Namespace) -> str:
         """Load prompt from file or use provided prompt."""

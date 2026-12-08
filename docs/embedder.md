@@ -52,7 +52,6 @@ embedder = Embedder(
 | `mean` | Average all token embeddings (default) |
 | `cls` | Use first token embedding (CLS token) |
 | `last` | Use last token embedding |
-| `none` | Same as `mean`; kept for compatibility |
 
 ```python
 from inferna.embedder import Embedder, PoolingType
@@ -135,7 +134,7 @@ print(f"Dimension: {embedder.dimension}")  # e.g., 384
 # Check if normalized
 print(f"Normalized: {embedder.normalize}")
 
-# Pooling name: "mean", "cls", "last" or "none"
+# Pooling name: "mean", "cls" or "last"
 print(f"Pooling: {embedder.pooling}")
 ```
 

@@ -30,7 +30,7 @@ def _heard(tmp_path, wav, name):
 def test_tts_renders_the_tts_template(tmp_path):
     from inferna.llama.tts import MtmdTTSGenerator
 
-    with MtmdTTSGenerator(str(MODEL), str(MMPROJ), ngl=99, seed=1234) as gen:
+    with MtmdTTSGenerator(str(MODEL), str(MMPROJ), n_gpu_layers=99, seed=1234) as gen:
         assert gen.mtmd.gen_audio_info["type"] == cy.MtmdGenAudioType.LFM3A
         assert gen.mtmd.gen_audio_voices() == ["female", "male"]
         # without the template the pipeline rejects the prompt: it must end in <|audio_start|>
@@ -48,7 +48,7 @@ def test_tts_renders_the_tts_template(tmp_path):
 def test_tts_voice_and_language_reach_the_template():
     from inferna.llama.tts import MtmdTTSGenerator
 
-    with MtmdTTSGenerator(str(MODEL), str(MMPROJ), ngl=99, seed=1234, voice="male", lang="fr") as gen:
+    with MtmdTTSGenerator(str(MODEL), str(MMPROJ), n_gpu_layers=99, seed=1234, voice="male", lang="fr") as gen:
         assert "Perform TTS in French using a male voice." in gen.render_prompt("Bonjour")
     del gen
     gc.collect()

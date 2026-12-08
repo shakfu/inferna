@@ -23,7 +23,7 @@ def test_generate_speech(tmp_path):
     out = tmp_path / "out.wav"
     # the second utterance reuses the context; with a stale KV cache its prompt decode fails
     out2 = tmp_path / "out2.wav"
-    with MtmdTTSGenerator(str(MODEL), str(MMPROJ), ngl=99, seed=1234) as gen:
+    with MtmdTTSGenerator(str(MODEL), str(MMPROJ), n_gpu_layers=99, seed=1234) as gen:
         assert gen.sample_rate == 24000
         wav = gen.generate(TEXT, str(out))
         gen.generate(TEXT, str(out2))
@@ -49,7 +49,7 @@ def test_seed_is_reproducible():
 
     wavs = []
     for _ in range(2):
-        with MtmdTTSGenerator(str(MODEL), str(MMPROJ), ngl=99, seed=1234) as gen:
+        with MtmdTTSGenerator(str(MODEL), str(MMPROJ), n_gpu_layers=99, seed=1234) as gen:
             wavs.append(gen.generate(TEXT))
         del gen
         gc.collect()
@@ -111,7 +111,7 @@ def test_speaker_file_changes_voice(tmp_path):
     speaker = ROOT / "tests" / "samples" / "jfk.wav"
     wavs = []
     for speaker_file in (None, str(speaker)):
-        with MtmdTTSGenerator(str(MODEL), str(MMPROJ), ngl=99, seed=1234, speaker_file=speaker_file) as gen:
+        with MtmdTTSGenerator(str(MODEL), str(MMPROJ), n_gpu_layers=99, seed=1234, speaker_file=speaker_file) as gen:
             wavs.append(gen.generate(TEXT))
         del gen
         gc.collect()
@@ -130,7 +130,7 @@ def test_stream_output():
 
     # longer than one 72-frame (6 s) code2wav window, so audio arrives before flush()
     text = " ".join([TEXT] * 4)
-    with MtmdTTSGenerator(str(MODEL), str(MMPROJ), ngl=99, seed=1234) as gen:
+    with MtmdTTSGenerator(str(MODEL), str(MMPROJ), n_gpu_layers=99, seed=1234) as gen:
         chunks = list(gen.stream(text))
         assert gen.generator.get_output() == b""  # nothing new after the final chunk
         # generate() still works after a stream on the same context
@@ -155,7 +155,7 @@ def test_voice_arguments_are_validated():
     with pytest.raises(ValueError, match="cannot be used together"):
         MtmdTTSGenerator(str(MODEL), str(MMPROJ), voice="female", speaker_file="x.wav")
     with pytest.raises(ValueError, match="no predefined voices"):
-        MtmdTTSGenerator(str(MODEL), str(MMPROJ), ngl=99, voice="female")
+        MtmdTTSGenerator(str(MODEL), str(MMPROJ), n_gpu_layers=99, voice="female")
     gc.collect()
 
 

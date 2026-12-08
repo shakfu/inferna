@@ -74,13 +74,32 @@ class TestBatchGenerate:
                 config=config,
             )
 
+    def test_config_sizes_generator(self, model_path, mocker):
+        """n_ctx, n_batch and n_gpu_layers reach the generator; they were dropped."""
+        spy = mocker.spy(BatchGenerator, "__init__")
+        batch_generate(["Hi"], model_path=model_path, n_seq_max=1, max_tokens=2, n_ctx=512, n_batch=256, n_gpu_layers=0)
+        kwargs = spy.call_args.kwargs
+        assert (kwargs["n_ctx"], kwargs["n_batch"], kwargs["n_gpu_layers"]) == (512, 256, 0)
+
+    def test_kwargs_do_not_mutate_config(self, model_path):
+        config = GenerationConfig(max_tokens=2, temperature=0.0)
+        batch_generate(["Hi"], model_path=model_path, n_seq_max=1, config=config, max_tokens=3)
+        assert config.max_tokens == 2
+
+    def test_kwargs_are_validated(self, model_path):
+        config = GenerationConfig(max_tokens=2)
+        with pytest.raises(TypeError):
+            batch_generate(["Hi"], model_path=model_path, config=config, no_such_field=1)
+        with pytest.raises(ValueError):
+            batch_generate(["Hi"], model_path=model_path, config=config, temperature=-1.0)
+
 
 class TestBatchGenerator:
     """Test the BatchGenerator class."""
 
     def test_initialization(self, model_path):
         """Test BatchGenerator initialization."""
-        gen = BatchGenerator(model_path=model_path, batch_size=512, n_ctx=2048, n_seq_max=4, verbose=False)
+        gen = BatchGenerator(model_path=model_path, n_batch=512, n_ctx=2048, n_seq_max=4, verbose=False)
 
         assert gen.model is not None
         assert gen.session is not None
@@ -121,11 +140,11 @@ class TestBatchGenerator:
         gen = BatchGenerator(model_path=model_path, n_seq_max=2, verbose=False)
 
         requests = [
-            BatchRequest(id=0, prompt="What is 1+1?", max_tokens=10),
-            BatchRequest(id=1, prompt="What is 2+2?", max_tokens=10),
+            BatchRequest(id=0, prompt="What is 1+1?"),
+            BatchRequest(id=1, prompt="What is 2+2?"),
         ]
 
-        config = GenerationConfig(temperature=0.0)
+        config = GenerationConfig(max_tokens=10, temperature=0.0)
 
         results = gen.generate_batch_detailed(requests, config)
 
@@ -137,8 +156,9 @@ class TestBatchGenerator:
             assert isinstance(result.response, str)
             assert isinstance(result.tokens_generated, int)
             assert isinstance(result.time_taken, float)
-            assert result.tokens_generated > 0
+            assert 0 < result.tokens_generated <= 10
             assert result.time_taken > 0
+        assert [r.id for r in results] == [0, 1]
 
     def test_temperature_zero_deterministic(self, model_path):
         """Test that temperature=0 gives deterministic results."""
@@ -187,11 +207,11 @@ class TestBatchConfiguration:
         assert len(responses) == 1
         assert len(responses[0]) > 0
 
-    def test_batch_size_parameter(self, model_path):
-        """Test that batch_size parameter is respected."""
+    def test_n_batch_parameter(self, model_path):
+        """Test that n_batch parameter is respected."""
         gen = BatchGenerator(
             model_path=model_path,
-            batch_size=256,  # Smaller than default
+            n_batch=256,  # Smaller than default
             n_seq_max=2,
             verbose=False,
         )
@@ -304,38 +324,6 @@ class TestBatchPooling:
 
         # Clean up
         reset_batch_pool()
-
-    def test_batch_generator_with_pooling(self, model_path):
-        """Test BatchGenerator with use_pooling=True."""
-        gen = BatchGenerator(model_path=model_path, n_seq_max=2, verbose=False, use_pooling=True)
-
-        assert gen.use_pooling is True
-
-        prompts = ["Hello", "Hi"]
-        config = GenerationConfig(max_tokens=5, temperature=0.0)
-
-        responses = gen.generate_batch(prompts, config)
-
-        assert len(responses) == 2
-        for response in responses:
-            assert isinstance(response, Response)
-            assert len(response) > 0
-
-    def test_batch_generator_pooling_consistency(self, model_path):
-        """Test that pooling produces same results as non-pooling."""
-        prompts = ["What is 2+2?"]
-        config = GenerationConfig(max_tokens=10, temperature=0.0)
-
-        # Without pooling
-        gen_no_pool = BatchGenerator(model_path=model_path, n_seq_max=1, verbose=False, use_pooling=False)
-        response_no_pool = gen_no_pool.generate_batch(prompts, config)
-
-        # With pooling
-        gen_pool = BatchGenerator(model_path=model_path, n_seq_max=1, verbose=False, use_pooling=True)
-        response_pool = gen_pool.generate_batch(prompts, config)
-
-        # Results should be identical
-        assert response_no_pool == response_pool
 
 
 class TestBatchGeneratorCleanup:
@@ -561,11 +549,11 @@ class TestBatchEdgeCases:
         assert len(responses) == 1
         assert len(responses[0]) > 0
 
-    def test_batch_size_boundary(self, model_path):
-        """Test with small batch_size."""
+    def test_n_batch_boundary(self, model_path):
+        """Test with small n_batch."""
         gen = BatchGenerator(
             model_path=model_path,
-            batch_size=64,  # Very small batch size
+            n_batch=64,  # Very small batch size
             n_seq_max=2,
             verbose=False,
         )

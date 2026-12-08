@@ -201,6 +201,21 @@ class TestAdapterLifetime:
         del adapter
         gc.collect()
 
+    def test_adapter_from_another_model_rejected(self, model, model_path, lora_path):
+        """llama.cpp keeps the raw adapter pointer and the adapter's own model
+        frees it, so applying it to another model's context reads freed memory."""
+        p = cy.LlamaContextParams()
+        p.n_ctx = 128
+        ctx = cy.LlamaContext(model, p)
+        other = cy.LlamaModel(model_path, verbose=False)
+        foreign = other.lora_adapter_init(lora_path)
+        with pytest.raises(ValueError, match="another model"):
+            ctx.set_adapters_lora([foreign], [1.0])
+        ctx.set_adapters_lora([model.lora_adapter_init(lora_path)], [1.0])
+        ctx.set_adapters_lora([], [])
+        del ctx, foreign, other
+        gc.collect()
+
 
 @pytest.fixture(scope="module")
 def alora_path(tmp_path_factory):

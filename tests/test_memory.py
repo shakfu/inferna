@@ -211,8 +211,8 @@ class TestEstimateGpuLayers:
         estimate = estimate_gpu_layers(
             model_path="dummy.gguf",
             gpu_memory_mb=8192,  # 8GB
-            ctx_size=2048,
-            batch_size=1,
+            n_ctx=2048,
+            n_batch=1,
         )
 
         assert isinstance(estimate, MemoryEstimate)
@@ -240,8 +240,8 @@ class TestEstimateGpuLayers:
         estimate = estimate_gpu_layers(
             model_path="dummy.gguf",
             gpu_memory_mb=[4096, 4096],  # 2x 4GB GPUs
-            ctx_size=2048,
-            batch_size=1,
+            n_ctx=2048,
+            n_batch=1,
         )
 
         assert isinstance(estimate, MemoryEstimate)
@@ -269,8 +269,8 @@ class TestEstimateGpuLayers:
         estimate = estimate_gpu_layers(
             model_path="dummy.gguf",
             gpu_memory_mb=512,  # Very small memory
-            ctx_size=2048,
-            batch_size=1,
+            n_ctx=2048,
+            n_batch=1,
         )
 
         assert isinstance(estimate, MemoryEstimate)
@@ -295,7 +295,7 @@ class TestEstimateMemoryUsage:
             "tokenizer.ggml.tokens": [f"token_{i}" for i in range(32000)],
         }
 
-        result = estimate_memory_usage(model_path="dummy.gguf", ctx_size=2048, batch_size=1)
+        result = estimate_memory_usage(model_path="dummy.gguf", n_ctx=2048, n_batch=1)
 
         assert "model_size_mb" in result
         assert "kv_cache_mb" in result
@@ -322,6 +322,12 @@ class TestEstimateMemoryUsage:
         assert result["model_size_mb"]["f16"] > result["model_size_mb"]["q4_0"]
         assert result["kv_cache_mb"]["f32"] > result["kv_cache_mb"]["f16"]
 
+        # llama.cpp sizes the KV cache from n_ctx; n_batch only sizes the graph.
+        # 32 layers * 2048 ctx * 4096 embd * 2 bytes * 2 (K, V) = 1024 MiB
+        assert result["kv_cache_mb"]["f16"] == pytest.approx(1024, rel=0.01)
+        big = estimate_memory_usage(model_path="dummy.gguf", n_ctx=2048, n_batch=512)
+        assert big["kv_cache_mb"] == result["kv_cache_mb"]
+
 
 # @pytest.mark.integration
 class TestMemoryIntegration:
@@ -342,7 +348,7 @@ class TestMemoryIntegration:
         estimate = estimate_gpu_layers(
             model_path=model_path,
             gpu_memory_mb=4096,  # 4GB
-            ctx_size=512,
+            n_ctx=512,
             verbose=False,
         )
         assert isinstance(estimate, MemoryEstimate)

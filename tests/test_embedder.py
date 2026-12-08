@@ -50,10 +50,17 @@ class TestEmbedderInit:
 
     def test_init_custom_pooling(self, model_path: str):
         """Test initialization with custom pooling."""
-        for pooling in ["mean", "cls", "last", "none"]:
+        for pooling in ["mean", "cls", "last"]:
             emb = Embedder(model_path, n_gpu_layers=0, pooling=pooling)
             assert emb.pooling == pooling
             emb.close()
+
+    def test_init_pooling_none_rejected(self, model_path: str):
+        """NONE used to fall back to mean pooling silently."""
+        with pytest.raises(ValueError, match="Invalid pooling type"):
+            Embedder(model_path, pooling="none")
+        with pytest.raises(ValueError, match="NONE"):
+            Embedder(model_path, pooling=PoolingType.NONE)
 
     def test_init_pooling_enum(self, model_path: str):
         """PoolingType members are accepted as well as names."""

@@ -227,7 +227,7 @@ class TestLLM:
         gen = LLM(model_path)
         config = GenerationConfig(max_tokens=20, temperature=0.0)
 
-        response = gen.generate_with_stats("Test prompt", config=config)
+        response = gen("Test prompt", config=config)
 
         assert isinstance(response, Response)
         assert response.stats is not None
@@ -235,6 +235,23 @@ class TestLLM:
         assert response.stats.generated_tokens >= 0
         assert response.stats.total_time > 0
         assert response.stats.tokens_per_second >= 0
+
+    def test_per_call_load_fields_rejected(self, model_path):
+        """Load-time fields were silently ignored on a per-call config."""
+        with LLM(model_path, max_tokens=2) as llm:
+            with pytest.raises(ValueError, match="n_gpu_layers"):
+                llm("Hi", config=GenerationConfig(max_tokens=2, n_gpu_layers=llm.config.n_gpu_layers + 1))
+            with pytest.raises(ValueError, match="tensor_split"):
+                llm("Hi", config=GenerationConfig(max_tokens=2, tensor_split=[1.0, 1.0]))
+
+    def test_per_call_n_batch_applied(self, model_path):
+        """A reused session ignored a per-call n_batch."""
+        with LLM(model_path, max_tokens=2, n_ctx=256) as llm:
+            llm("Hi")
+            first = llm._session
+            llm("Hi", config=GenerationConfig(max_tokens=2, n_ctx=256, n_batch=64))
+            assert llm._session is not first
+            assert llm._n_batch == 64
 
     @pytest.mark.slow
     def test_different_temperatures(self, model_path):
@@ -420,6 +437,16 @@ class TestConvenienceFunctions:
 
         assert isinstance(response, (str, Response))
         assert len(response) > 0
+
+    def test_complete_kwargs_copy_and_validate_config(self, model_path):
+        """kwargs override a copy of config; they used to setattr on the caller's object."""
+        config = GenerationConfig(max_tokens=2, temperature=0.0)
+        complete("Hi", model_path=model_path, config=config, max_tokens=3)
+        assert config.max_tokens == 2
+        with pytest.raises(TypeError):
+            complete("Hi", model_path=model_path, config=config, no_such_field=1)
+        with pytest.raises(ValueError):
+            complete("Hi", model_path=model_path, config=config, temperature=-1.0)
 
     @pytest.mark.slow
     def test_complete_streaming(self, model_path):

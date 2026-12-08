@@ -149,7 +149,10 @@ class GenerationConfig:
         logit_bias: Optional ``{token_id: bias}`` map applied to the raw
             logits before any sampler stage. None = no bias. Matches the
             OpenAI ``logit_bias`` shape.
-        n_gpu_layers: Number of layers to offload to GPU (see defaults.py)
+        n_gpu_layers: Number of layers to offload to GPU (see defaults.py).
+            This and ``main_gpu``, ``split_mode`` and ``tensor_split`` take
+            effect when ``LLM`` loads the model; a per-call config that
+            changes them raises ``ValueError``.
         main_gpu: Primary GPU device index for inference (see defaults.py)
         split_mode: How to split model across GPUs (see defaults.py)
             0 = NONE: Use single GPU only (main_gpu)
@@ -350,6 +353,17 @@ class GenerationConfig:
 
         if errors:
             raise ValueError("Invalid GenerationConfig: " + "; ".join(errors))
+
+
+# GenerationConfig fields read only when the model loads.
+_LOAD_FIELDS = ("n_gpu_layers", "main_gpu", "split_mode", "tensor_split")
+
+
+def _merge_config(config: Optional[GenerationConfig], overrides: Dict[str, Any]) -> GenerationConfig:
+    """A validated copy of ``config`` with ``overrides``; unknown names raise ``TypeError``."""
+    if config is None:
+        return GenerationConfig(**overrides)
+    return GenerationConfig(**{**config.to_dict(), **overrides}) if overrides else config
 
 
 def _sampler_options(config: "GenerationConfig") -> Any:
@@ -648,17 +662,13 @@ class LLM:
         self._cancel_event = threading.Event()
         self._session: Optional[Any] = None
         self._ctx_size = 0
+        self._n_batch = 0
         self._loras: List[Tuple[LoraAdapter, float]] = []
         self._embedder: Optional[Any] = None
         self._embed_key: Optional[Tuple[str, bool]] = None
         self._embed_n_ctx = 0
 
-        if config is None:
-            self.config = GenerationConfig(**kwargs)
-        elif kwargs:
-            self.config = GenerationConfig(**{**config.to_dict(), **kwargs})
-        else:
-            self.config = config
+        self.config = _merge_config(config, kwargs)
 
         if not verbose:
             disable_logging()
@@ -885,7 +895,7 @@ class LLM:
         else:
             n_prompt = len(self.model.tokenize(prompt, add_special=config.add_bos, parse_special=config.parse_special))
             required = n_prompt + config.max_tokens
-        if self._session is not None and self._ctx_size >= required:
+        if self._session is not None and self._ctx_size >= required and self._n_batch == config.n_batch:
             self._session.set_threads(config.n_threads, config.n_threads_batch)
             return self._session
         if self.verbose:
@@ -900,14 +910,25 @@ class LLM:
         )
         if self._loras:
             session.set_loras(self._loras)
-        self._session, self._ctx_size = session, max(required, 1)
+        self._session, self._ctx_size, self._n_batch = session, max(required, 1), config.n_batch
         return session
+
+    def _check_load_fields(self, config: GenerationConfig) -> None:
+        """Raise if ``config`` asks for a different model placement than the one loaded."""
+        for name in _LOAD_FIELDS:
+            want, have = getattr(config, name), getattr(self.config, name)
+            if want != have:
+                raise ValueError(
+                    f"{name}={want!r} differs from the loaded model's {name}={have!r}; "
+                    "it is fixed at load time, so create a new LLM to change it"
+                )
 
     def _start(
         self, prompt: str, config: Optional[GenerationConfig], response_format: Optional[Any]
     ) -> Tuple[GenerationConfig, Any, Dict[str, Any], Optional[CompiledResponseFormat]]:
         """Resolve config, sampler and session for one generation."""
         config = config or self.config
+        self._check_load_fields(config)
         compiled = compile_response_format(response_format)
         sampling = _sampler_options(config)
         if compiled is not None:
@@ -1010,8 +1031,8 @@ class LLM:
         _, session, kwargs, _ = self._start(prompt, config, response_format)
         return _LLMStream(self, session.stream(prompt, **kwargs), on_token)
 
-    def generate_with_stats(self, prompt: str, config: Optional[GenerationConfig] = None) -> Response:
-        """Same as ``__call__`` without streaming. Kept for backward compatibility."""
+    def _complete(self, prompt: str, config: Optional[GenerationConfig] = None) -> Response:
+        """Non-streaming ``__call__`` with a ``Response`` return type; ``AsyncLLM`` runs it in a thread."""
         self._try_acquire_busy()
         try:
             return self._generate(prompt, config)
@@ -1174,16 +1195,7 @@ def complete(
         >>>     max_tokens=100
         >>> )
     """
-    # Merge config with kwargs
-    if config is None:
-        config = GenerationConfig(**kwargs)
-    else:
-        # Override config with kwargs
-        for key, value in kwargs.items():
-            if hasattr(config, key):
-                setattr(config, key, value)
-
-    with LLM(model_path, config=config, verbose=verbose) as llm:
+    with LLM(model_path, config=config, verbose=verbose, **kwargs) as llm:
         return llm(prompt, stream=stream)
 
 
@@ -1326,7 +1338,7 @@ def get_chat_template(model_path: str, template_name: Optional[str] = None) -> s
 def simple(
     model_path: str,
     prompt: str,
-    ngl: int = DEFAULT_N_GPU_LAYERS,
+    n_gpu_layers: int = DEFAULT_N_GPU_LAYERS,
     n_predict: int = 32,
     n_ctx: Optional[int] = None,
     verbose: bool = False,
@@ -1340,7 +1352,7 @@ def simple(
     Args:
         model_path: Path to GGUF model file
         prompt: Input text prompt
-        ngl: Number of GPU layers; -1 offloads all (default: -1)
+        n_gpu_layers: Number of GPU layers; -1 offloads all (default: -1)
         n_predict: Number of tokens to generate (default: 32)
         n_ctx: Context size (default: auto-calculated)
         verbose: Enable llama.cpp logging (default: False)
@@ -1360,7 +1372,7 @@ def simple(
     # initialize the model
 
     model_params = cy.LlamaModelParams()
-    model_params.n_gpu_layers = ngl
+    model_params.n_gpu_layers = n_gpu_layers
 
     model = cy.LlamaModel(model_path, model_params)
     vocab = model.get_vocab()
@@ -1510,11 +1522,7 @@ class AsyncLLM:
         """
         effective = self._build_config(config, kwargs) if kwargs else config
         async with self._lock:
-            return await self._run(self._llm.generate_with_stats, prompt, effective)
-
-    async def generate(self, prompt: str, config: Optional[GenerationConfig] = None, **kwargs: Any) -> Response:
-        """Alias for ``__call__``."""
-        return await self(prompt, config, **kwargs)
+            return await self._run(self._llm._complete, prompt, effective)
 
     def stream(
         self,
@@ -1548,11 +1556,6 @@ class AsyncLLM:
                 pass
             raise
 
-    async def generate_with_stats(self, prompt: str, config: Optional[GenerationConfig] = None) -> Response:
-        """Same as ``__call__``. Kept for backward compatibility."""
-        async with self._lock:
-            return await self._run(self._llm.generate_with_stats, prompt, config)
-
     async def chat(
         self,
         messages: List[Dict[str, str]],
@@ -1563,15 +1566,14 @@ class AsyncLLM:
         """Generate a reply to chat messages; see :meth:`LLM.chat`."""
         prompt = self._llm._apply_template(messages, template, enable_thinking=enable_thinking)
         async with self._lock:
-            return await self._run(self._llm.generate_with_stats, prompt, config)
+            return await self._run(self._llm._complete, prompt, config)
 
     def get_chat_template(self, template_name: Optional[str] = None) -> str:
         """Return the chat template string for ``template_name`` (or the model's default)."""
         return self._llm.get_chat_template(template_name)
 
     def _build_config(self, base_config: Optional[GenerationConfig], overrides: Dict[str, Any]) -> GenerationConfig:
-        config = base_config or self._llm.config
-        return GenerationConfig(**{**config.to_dict(), **overrides})
+        return _merge_config(base_config or self._llm.config, overrides)
 
 
 class _AsyncLLMStream:

@@ -88,6 +88,23 @@ Phases 1 to 8 of [docs/dev/inferna-restructured.md](docs/dev/inferna-restructure
 
 ### Fixed
 
+- **Three binding inputs that freed memory or aborted now raise.**
+  - `LlamaContext.set_adapters_lora` took an adapter loaded for another model. llama.cpp keeps the raw pointer, and that model frees it on destruction, so the next `decode()` read freed tensors.
+  - `LlamaSampler.chain_remove` ran while a `chain_get()` view of the chain was alive. The view kept the raw link pointer, which the removed link's new owner could free. It now raises until the views are gone.
+  - The `*_state_seq_*` methods skipped the `seq_id` range check that `memory_seq_*` does, and llama.cpp asserted.
+
+- **`WhisperVadContext.probs()` read the probability vector while `detect_speech()` resized it** on another thread with the GIL released. It now takes the busy guard. `WhisperContext.close()` is idempotent.
+
+- **`python -m inferna.llama.cli` sampled greedily whatever its sampling flags said.** `--temp`, `--seed`, `--top-k`, `--top-p`, `--min-p`, `--typical`, the penalty flags and `--mirostat*` now build the chain. 37 flags it parsed and never read are removed, so argparse rejects them: LoRA, logging, conversation, prompt cache, GPU split, `--tfs`, `--logit-bias`, `--chat-template` and others.
+
+- **`complete()` and `batch_generate()` set keyword overrides on the caller's `GenerationConfig`.** The change persisted into later calls, skipped validation (`temperature=-1` passed), and dropped unknown names. They now override a copy and raise `TypeError` on unknown names, as `LLM` does.
+
+- **`batch_generate` ignored `n_ctx`, `n_batch`, `n_gpu_layers` and the thread counts** in its config. `BatchGenerator.generate_batch` applies the config's thread counts.
+
+- **`LLM` kept a reused session's `n_batch`** when a per-call config changed it. A changed `n_batch` now creates a new session.
+
+- **`estimate_gpu_layers` and `estimate_memory_usage` multiplied the KV-cache size by the batch size.** llama.cpp sizes the KV cache from the context size only; `batch_size=512` gave a 512x estimate.
+
 - **`DecisionModel` reserved logits for every prompt token.** Embedding-read types (laya, kev, lfm2-d1-omni) marked the whole prompt as output, so llama.cpp sized the compute buffer for `n_ctx` rows of `n_vocab` floats: 4072 MiB for kev at `n_ctx=4096`, which failed to allocate on an 8 GB GPU. Only the option markers and the last token are outputs now; kev's buffer is 624 MiB.
 
 - **`opt_init(optimizer="adamw")` accepted CPU-resident weights on CUDA.** With `n_gpu_layers=0`, or layers split across CPU and GPU, llama.cpp puts CPU weights in pinned `CUDA_Host` buffers, whose buffer type names CUDA0 as its device. The guard took that as the device, but a discrete GPU cannot step those buffers, so the step ran on the CPU against copies of m/v and dropped momentum. The guard now checks the device the scheduler would run the step on.
@@ -162,6 +179,10 @@ Phases 1 to 8 of [docs/dev/inferna-restructured.md](docs/dev/inferna-restructure
 
 ### Removed
 
+- **API kept only for compatibility with pre-releases.** `LLM.generate_with_stats` and `AsyncLLM.generate_with_stats` (use `__call__`; stats are on `Response.stats`), `AsyncLLM.generate`, `BatchGenerator(use_pooling=)`, and `BatchRequest.max_tokens` and `.temperature`, which were never read. `Embedder(pooling="none")` and `PoolingType.NONE` raise `ValueError`; they pooled by mean.
+
+- **`simple()` from the top-level package.** It is a demo that prints to stdout; `inferna.api.simple` remains.
+
 - **Agents, RAG, integrations and the servers.** inferna `1.0.0a0` is a pre-release, so they go without a deprecation cycle. Each has a cyllama equivalent under the same name (`cyllama.agents`, `cyllama.rag`, ...).
   - `inferna.agents`: ReAct, constrained and contract agents, tools, ACP, MCP, JSON-RPC, workflows, sessions, and `inferna agent`.
 
@@ -184,6 +205,14 @@ Phases 1 to 8 of [docs/dev/inferna-restructured.md](docs/dev/inferna-restructure
 - **`inferna sd` flags that did nothing.** `--skip-layer-start`, `--skip-layer-end`, `--guidance` and `--img-cfg-scale` were parsed and never used.
 
 ### Changed
+
+- **API stability is defined.** Semantic versioning covers the names in `inferna.__all__`, `inferna.core` and `inferna.embedder`. `inferna.llama`, `inferna.whisper` and `inferna.sd` follow the pinned upstream revisions and may change with any pin bump. The alternative, a semver promise on the low-level bindings, would need a major release whenever upstream changes a C signature. `inferna/__init__.py` gains `__all__`; the `DEFAULT_*` constants stay importable but are not in it.
+
+- **Parameter names are uniform.** `ngl` becomes `n_gpu_layers` in `simple()`, `Chat`, `TTSGenerator` and `MtmdTTSGenerator`. `ctx_size` and `batch_size` become `n_ctx` and `n_batch` in `estimate_gpu_layers`, `estimate_memory_usage` and `BatchGenerator`; `batch_generate` takes `n_batch` from its config. `MtmdTTSGenerator(temp=)` becomes `temperature=`. CLI flags are unchanged.
+
+- **A per-call `GenerationConfig` that changes `n_gpu_layers`, `main_gpu`, `split_mode` or `tensor_split` raises `ValueError`.** `LLM` reads them only when it loads the model, so the per-call values were ignored.
+
+- **GPU wheels are published on GitHub releases only.** PyPI carries the `inferna` CPU and Metal abi3 wheels; `make publish` uploads only `inferna-*-cp312-abi3-*.whl`.
 
 - **`LLM` and `AsyncLLM` run on `core.Session`, `TokenStream` and `core.Embedder`.** `GenerationConfig`, `Response` and the method signatures are unchanged. What differs:
   - `LLM.model` is a `core.Model`, and `LLM.vocab` is gone; use `llm.model.tokenize` and `detokenize`. `load_lora` returns a `core.LoraAdapter` (`Model.load_lora`, `Session.set_loras`).

@@ -512,43 +512,23 @@ No arguments.
 
 ## Advanced: python -m inferna.llama.cli
 
-Low-level llama.cpp CLI with full parameter control. Not exposed through the unified `inferna` command.
+Low-level llama.cpp CLI built on `inferna.llama.llama_cpp`. Not exposed through the unified `inferna` command. It accepts only the flags below; an unknown flag is an error.
 
 ```bash
 python -m inferna.llama.cli -m models/llama.gguf -p "Hello" -n 128
-python -m inferna.llama.cli -m models/llama.gguf -cnv   # conversation mode
 python -m inferna.llama.cli -m models/llama.gguf -i      # interactive mode
 ```
 
-### Model Parameters
+### Model and Context Parameters
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
 | `-m, --model` | string | (required) | Path to GGUF model |
-| `--lora` | string | | LoRA adapter path (implies `--no-mmap`) |
-| `--lora-scaled` | PATH SCALE | | LoRA adapter with custom scaling |
-| `--lora-base` | string | | Base model for LoRA layers |
-
-### Context Parameters
-
-| Flag | Type | Default | Description |
-|------|------|---------|-------------|
 | `-c, --ctx-size` | int | 4096 | Context size |
 | `-b, --batch-size` | int | 2048 | Batch size for prompt processing |
 | `--ubatch` | int | 512 | Physical batch size |
 | `--keep` | int | 0 | Tokens to keep from initial prompt |
-| `--chunks` | int | -1 | Max chunks to process (-1 = unlimited) |
-| `--grp-attn-n` | int | 1 | Group-attention factor |
-| `--grp-attn-w` | int | 512 | Group-attention width |
-
-### GPU Parameters
-
-| Flag | Type | Default | Description |
-|------|------|---------|-------------|
 | `-ngl, --n-gpu-layers` | int | -1 | GPU layers (-1 = default) |
-| `--main-gpu` | int | 0 | GPU for scratch and small tensors |
-| `--tensor-split` | string | | Tensor split ratios across GPUs |
-| `--split-mode` | choice | layer | Split mode: `none`, `layer`, `row` |
 
 ### CPU Parameters
 
@@ -560,26 +540,26 @@ python -m inferna.llama.cli -m models/llama.gguf -i      # interactive mode
 | `--mlock` | flag | | Lock model in RAM |
 | `--numa` | flag | | NUMA optimizations |
 
-### Generation Parameters
+### Sampling Parameters
+
+The chain runs penalties, then top-k, typical, top-p, min-p, temperature and a seeded draw. `--temp 0` samples greedily. `--mirostat 1` or `2` replaces the truncation samplers.
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
 | `-n, --n-predict` | int | -1 | Tokens to predict (-1 = inf, -2 = fill context) |
-| `--top-k` | int | 40 | Top-k sampling |
-| `--top-p` | float | 0.95 | Top-p sampling |
-| `--min-p` | float | 0.05 | Min-p sampling |
-| `--tfs` | float | 1.0 | Tail free sampling |
-| `--typical` | float | 1.0 | Locally typical sampling |
-| `--repeat-last-n` | int | 64 | Tokens considered for repeat penalty |
-| `--repeat-penalty` | float | 1.1 | Repeat penalty |
+| `--top-k` | int | 40 | Top-k sampling (0 = off) |
+| `--top-p` | float | 0.95 | Top-p sampling (1.0 = off) |
+| `--min-p` | float | 0.05 | Min-p sampling (0.0 = off) |
+| `--typical` | float | 1.0 | Locally typical sampling (1.0 = off) |
+| `--repeat-last-n` | int | 64 | Tokens considered for penalties (-1 = context size) |
+| `--repeat-penalty` | float | 1.1 | Repeat penalty (1.0 = off) |
 | `--frequency-penalty` | float | 0.0 | Frequency penalty |
 | `--presence-penalty` | float | 0.0 | Presence penalty |
-| `--mirostat` | int | 0 | Mirostat mode (0=off, 1, 2) |
+| `--mirostat` | int | 0 | Mirostat mode (0 = off, 1, 2) |
 | `--mirostat-lr` | float | 0.1 | Mirostat learning rate |
 | `--mirostat-ent` | float | 5.0 | Mirostat target entropy |
-| `-l, --logit-bias` | string | | Logit bias (`TOKEN+BIAS` or `TOKEN-BIAS`) |
 | `--temp` | float | 0.8 | Temperature |
-| `--seed` | int | -1 | Random seed |
+| `--seed` | int | -1 | Random seed (-1 = random) |
 
 ### RoPE Parameters
 
@@ -593,37 +573,18 @@ python -m inferna.llama.cli -m models/llama.gguf -i      # interactive mode
 | `--yarn-beta-slow` | float | 1.0 | YaRN high correction dim |
 | `--yarn-orig-ctx` | int | 0 | YaRN original context length |
 
-### Prompt Parameters
+### Prompt and Interactive Parameters
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
 | `-p, --prompt` | string | | Prompt text |
 | `-f, --file` | string | | Prompt file |
 | `-e, --escape` | flag | | Process escape sequences |
-| `--prompt-cache` | string | | Prompt cache file path |
-| `--prompt-cache-all` | flag | | Save/load full prompt cache |
-| `--prompt-cache-ro` | flag | | Read-only prompt cache |
 | `--verbose-prompt` | flag | | Print prompt before generation |
-
-### Interactive / Chat Parameters
-
-| Flag | Type | Default | Description |
-|------|------|---------|-------------|
 | `-i, --interactive` | flag | | Interactive mode |
 | `--interactive-first` | flag | | Interactive mode, wait for input immediately |
-| `-ins, --instruct` | flag | | Instruction mode (Alpaca-style) |
-| `-cnv, --conversation` | flag | | Conversation mode |
-| `--no-cnv` | flag | | Disable conversation mode |
-| `--single-turn` | flag | | Single-turn conversation |
-| `--chat-template` | string | | Chat template name |
-| `--sys, --system-prompt` | string | | System prompt |
-| `-r, --reverse-prompt` | string | | Stop at this string, return control |
 | `--in-prefix` | string | | Prefix for user inputs |
 | `--in-suffix` | string | | Suffix for user inputs |
-| `--in-prefix-bos` | flag | | BOS before user inputs |
-| `--multiline-input` | flag | | Allow multiline input |
-| `--simple-io` | flag | | Simplified I/O for subprocesses |
-| `--color` | flag | | Colorized output |
 
 ### Other Parameters
 
@@ -632,14 +593,4 @@ python -m inferna.llama.cli -m models/llama.gguf -i      # interactive mode
 | `--embedding` | flag | | Embedding mode |
 | `--display-prompt` | flag | | Print prompt |
 | `--no-display-prompt` | flag | | Don't print prompt |
-| `--ctx-shift` | flag | | Enable context shifting |
-| `--no-cache` | flag | | Disable KV cache |
-| `--no-kv-offload` | flag | | Disable KV offload |
-| `--no-flash-attn` | flag | | Disable flash attention |
 | `--no-perf` | flag | | Disable performance metrics |
-| `--timing` | flag | | Print timing info |
-| `--log-disable` | flag | | Disable all logs |
-| `--log-enable` | flag | | Enable logs |
-| `--log-file` | string | | Log filename |
-| `--log-new` | flag | | Don't resume previous log |
-| `--log-append` | flag | | Append to existing log |

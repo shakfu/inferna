@@ -132,6 +132,23 @@ class TestSequenceState:
         with pytest.raises(ValueError, match="Failed to load sequence state"):
             ctx.set_state_seq_data(b"\0" * 8, 1)
 
+    @pytest.mark.parametrize(
+        "call",
+        [
+            lambda ctx, p: ctx.get_state_seq_size(5),
+            lambda ctx, p: ctx.get_state_seq_data(5),
+            lambda ctx, p: ctx.set_state_seq_data(b"\0" * 8, 5),
+            lambda ctx, p: ctx.save_state_seq_file(p, 5, [1]),
+            lambda ctx, p: ctx.load_state_seq_file(p, 5),
+        ],
+        ids=["get_size", "get_data", "set_data", "save_file", "load_file"],
+    )
+    def test_seq_id_out_of_range_raises(self, decoded, tmp_path, call):
+        """llama.cpp asserts on a seq_id past n_seq_max, which aborts the process."""
+        ctx, _ = decoded
+        with pytest.raises(IndexError, match="n_seq_max"):
+            call(ctx, str(tmp_path / "seq.bin"))
+
     def test_load_missing_file_raises(self, decoded, tmp_path):
         ctx, _ = decoded
         with pytest.raises(RuntimeError, match="llama_state_seq_load_file failed"):

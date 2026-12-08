@@ -28,7 +28,7 @@ After `1.0.0a0`, inferna became the lean and modular binding and cyllama stays t
 | **Agents, RAG, servers, integrations** | removed; use cyllama | included |
 | **macOS Intel** | not supported | `cyllama`, `cyllama-vulkan` |
 
-A release may not include every variant. Check [PyPI](https://pypi.org/project/inferna/#files) for the files in a given release.
+A release may not include every variant. Check [PyPI](https://pypi.org/project/inferna/#files) for the CPU and Metal wheels and the [GitHub releases](https://github.com/shakfu/inferna/releases) for the rest.
 
 ## Modular design
 
@@ -82,13 +82,19 @@ This installs the CPU backend on Linux and Windows, and the Metal backend on mac
 
 ### GPU variants
 
-GPU variants are separate PyPI packages, dynamically linked, Linux x86_64 only:
+GPU wheels are not on PyPI. Each [GitHub release](https://github.com/shakfu/inferna/releases) carries them as separate distributions, dynamically linked:
+
+| Distribution | Backend | Platforms |
+|---|---|---|
+| `inferna-cuda12` | NVIDIA, CUDA 12.4 | Linux x86_64, Windows x86_64 |
+| `inferna-rocm` | AMD, ROCm 7.2 (glibc >= 2.35) | Linux x86_64 |
+| `inferna-sycl` | Intel, oneAPI SYCL 2025.3 | Linux x86_64 |
+| `inferna-vulkan` | Vulkan | Linux x86_64, Windows x86_64 |
+
+Download the wheel for your platform from the release and install the file:
 
 ```sh
-pip install inferna-cuda12   # NVIDIA GPU (CUDA 12.4)
-pip install inferna-rocm     # AMD GPU (ROCm 7.2, requires glibc >= 2.35)
-pip install inferna-sycl     # Intel GPU (oneAPI SYCL 2025.3)
-pip install inferna-vulkan   # Vulkan
+pip install ./inferna_cuda12-<version>-cp312-abi3-<platform>.whl
 ```
 
 Every variant installs the same `inferna` Python package; only the compiled backend differs. Install one at a time, since each replaces the others. Each requires the matching driver or runtime on the host.
@@ -114,6 +120,8 @@ print(build_config.backend())                 # full per-backend config dict
 For the standard (GIL) interpreter, inferna publishes only **abi3** wheels, built against the CPython stable ABI. Each wheel is tagged `cp312-abi3-<platform>` and imports on Python 3.12, 3.13, 3.14, 3.15, and later. One wheel per platform replaces one per Python version.
 
 Free-threaded interpreters cannot load abi3 wheels. Release builds also produce `cp314t` and `cp315t` wheels for the CPU/Metal build, and `cp314t` wheels for CUDA on Linux. GitHub runners have no GPU, so a GPU backend gets free-threaded wheels only after `tests/ft` passes five times on its hardware. CUDA passed on an RTX 4060 under 3.14t; its `cp315t` wheel waits for the same run under 3.15t. Vulkan, SYCL and ROCm wheels are GIL-only until they pass.
+
+On a free-threaded build, the llama and `inferna.core` objects raise on concurrent use. Use each whisper and stable-diffusion object from one thread at a time: their `close()` and scalar getters are not yet guarded against a call running on another thread.
 
 Python 3.10 and 3.11 are not supported. cyllama moved to the same format in `0.3.0`; its `0.2.18` release is the last with per-version wheels for 3.10-3.14.
 
@@ -187,6 +195,18 @@ The package has three layers:
 | `inferna.llama.llama_cpp`, `inferna.whisper`, `inferna.sd` | low-level bindings to `llama.h`, `whisper.h`, `stable-diffusion.h` |
 
 All three use the one extension `inferna._native`. Import the public modules, not `_native`.
+
+### API stability
+
+Semantic versioning covers:
+
+- the names in `inferna.__all__` (`LLM`, `AsyncLLM`, `complete`, `chat`, `GenerationConfig`, batching, memory estimation, ...);
+
+- `inferna.core`;
+
+- `inferna.embedder`.
+
+`inferna.llama`, `inferna.whisper` and `inferna.sd` follow the pinned llama.cpp, whisper.cpp and stable-diffusion.cpp revisions. Any release that bumps a pin may change them, as upstream changes its C API. Names that start with `_` are private everywhere.
 
 ### High-level API
 
@@ -470,23 +490,19 @@ Split modes:
 
 `pyproject.toml` holds the `inferna` version. [scripts/manage.py](scripts/manage.py) pins the `llama.cpp`, `whisper.cpp`, and `stable-diffusion.cpp` versions. The build uses scikit-build-core and CMake.
 
-### Prebuilt wheels on PyPI
+### Prebuilt wheels
 
-The wheels below are `cp312-abi3`.
+PyPI carries the `inferna` distribution only, as `cp312-abi3` wheels:
 
 | Package | Backend | Platform | Arch | Linking |
 |---|---|---|---|---|
 | `inferna` | CPU | Linux | x86_64 | static |
 | `inferna` | CPU | Windows | x86_64 | static |
 | `inferna` | Metal | macOS | arm64 | static |
-| `inferna-cuda12` | CUDA 12.4 | Linux | x86_64 | dynamic |
-| `inferna-rocm` | ROCm 7.2 | Linux | x86_64 | dynamic |
-| `inferna-sycl` | SYCL (oneAPI 2025.3) | Linux | x86_64 | dynamic |
-| `inferna-vulkan` | Vulkan | Linux | x86_64 | dynamic |
 
 The GitHub release for each tag also carries:
 
-- CUDA 12.4 and Vulkan wheels for Windows x86_64, dynamically linked. They are not on PyPI.
+- The GPU distributions in [GPU variants](#gpu-variants), dynamically linked.
 
 - Free-threaded `cp314t` and `cp315t` wheels for CPU (Linux, Windows) and Metal (macOS arm64), and `cp314t` wheels for CUDA 12.4 (Linux).
 
@@ -570,7 +586,7 @@ make leaks            # RSS growth over 10 cycles, 20% threshold
 
 # Publishing
 make check            # validate wheels with twine
-make publish          # upload to PyPI
+make publish          # upload to PyPI (CPU and Metal abi3 wheels only)
 make publish-test     # upload to TestPyPI
 ```
 

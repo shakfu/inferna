@@ -139,7 +139,7 @@ class TTSGenerator:
         cts_model_path: str,  # codes-to-speech model
         n_ctx: int = 8192,
         n_batch: int = 8192,
-        ngl: int = DEFAULT_N_GPU_LAYERS,
+        n_gpu_layers: int = DEFAULT_N_GPU_LAYERS,
         n_predict: int = 4096,
         speaker_file: Optional[str] = None,
         use_guide_tokens: bool = True,
@@ -160,7 +160,7 @@ class TTSGenerator:
 
         # Initialize text-to-codes model
         model_params = cy.LlamaModelParams()
-        model_params.n_gpu_layers = ngl
+        model_params.n_gpu_layers = n_gpu_layers
         self.model_ttc = cy.LlamaModel(ttc_model_path, model_params)
         self.vocab = self.model_ttc.get_vocab()
 
@@ -184,7 +184,7 @@ class TTSGenerator:
 
         # Initialize codes-to-speech model
         model_params_cts = cy.LlamaModelParams()
-        model_params_cts.n_gpu_layers = ngl
+        model_params_cts.n_gpu_layers = n_gpu_layers
         self.model_cts = cy.LlamaModel(cts_model_path, model_params_cts)
 
         # Initialize codes-to-speech context (embedding mode)
@@ -579,7 +579,7 @@ class MtmdTTSGenerator:
         mmproj_path: str,
         n_ctx: int = 4096,
         n_batch: int = 2048,
-        ngl: int = DEFAULT_N_GPU_LAYERS,
+        n_gpu_layers: int = DEFAULT_N_GPU_LAYERS,
         n_predict: int = 512,
         lang: Optional[str] = None,
         speaker_file: Optional[str] = None,
@@ -587,7 +587,7 @@ class MtmdTTSGenerator:
         top_k: Optional[int] = None,
         top_p: Optional[float] = None,
         min_p: Optional[float] = None,
-        temp: Optional[float] = None,
+        temperature: Optional[float] = None,
         seed: int = LLAMA_DEFAULT_SEED,
     ):
         """Load the backbone and mmproj.
@@ -609,7 +609,7 @@ class MtmdTTSGenerator:
         cy.ggml_backend_load_all()
 
         model_params = cy.LlamaModelParams()
-        model_params.n_gpu_layers = ngl
+        model_params.n_gpu_layers = n_gpu_layers
         self.model = cy.LlamaModel(model_path, model_params)
 
         ctx_params = cy.LlamaContextParams()
@@ -644,7 +644,7 @@ class MtmdTTSGenerator:
         self.top_k = top_k if top_k is not None else int(_meta("top_k", 40))
         self.top_p = top_p if top_p is not None else _meta("top_p", 0.95)
         self.min_p = min_p if min_p is not None else _meta("min_p", 0.05)
-        self.temp = temp if temp is not None else _meta("temp", 0.8)
+        self.temperature = temperature if temperature is not None else _meta("temp", 0.8)
         self.seed = seed
         self.n_batch = n_batch
         self.n_predict = n_predict
@@ -657,7 +657,7 @@ class MtmdTTSGenerator:
         sampler.add_top_k(self.top_k)
         sampler.add_top_p(self.top_p, 1)
         sampler.add_min_p(self.min_p, 1)
-        sampler.add_temp(self.temp)
+        sampler.add_temp(self.temperature)
         sampler.add_dist(self.seed)
         return sampler
 
@@ -768,7 +768,7 @@ def main() -> None:
                 mmproj_path=args.mmproj,
                 n_ctx=args.context or 4096,
                 n_batch=args.batch or 2048,
-                ngl=args.n_gpu_layers,
+                n_gpu_layers=args.n_gpu_layers,
                 n_predict=args.n_predict or 512,
                 lang=args.lang,
                 speaker_file=args.speaker_file,
@@ -787,7 +787,7 @@ def main() -> None:
             cts_model_path=args.vocoder_model,
             n_ctx=args.context or 8192,
             n_batch=args.batch or 8192,
-            ngl=args.n_gpu_layers,
+            n_gpu_layers=args.n_gpu_layers,
             n_predict=args.n_predict or 4096,
             speaker_file=args.speaker_file,
             use_guide_tokens=use_guide_tokens,

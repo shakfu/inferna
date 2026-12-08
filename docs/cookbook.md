@@ -279,7 +279,7 @@ from inferna import LLM, GenerationConfig, estimate_gpu_layers
 def create_memory_efficient_generator(model_path: str, gpu_memory_mb: int) -> LLM:
     """Offload as many layers as fit in gpu_memory_mb."""
     n_ctx = 2048
-    estimate = estimate_gpu_layers(model_path, gpu_memory_mb=gpu_memory_mb, ctx_size=n_ctx)
+    estimate = estimate_gpu_layers(model_path, gpu_memory_mb=gpu_memory_mb, n_ctx=n_ctx)
     if estimate.layers == 0:
         n_ctx = 1024  # CPU only: use a smaller context
 

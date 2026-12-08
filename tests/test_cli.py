@@ -87,7 +87,7 @@ def test_print_usage(cli: LlamaCLI, mocker: MockerFixture):
     calls = mock_print.call_args_list
     usage_text = " ".join(str(call) for call in calls)
     assert "text generation" in usage_text
-    assert "chat" in usage_text
+    assert "interactive" in usage_text
 
 
 def test_parse_args_basic(cli: LlamaCLI, test_model_path, mocker: MockerFixture):
@@ -352,6 +352,19 @@ def test_load_model_basic(cli: LlamaCLI, test_model_path, mocker: MockerFixture)
         no_perf=False,
         n_predict=-1,
         keep=0,
+        seed=-1,
+        temp=0.8,
+        top_k=40,
+        top_p=0.95,
+        min_p=0.05,
+        typical=1.0,
+        repeat_last_n=64,
+        repeat_penalty=1.1,
+        frequency_penalty=0.0,
+        presence_penalty=0.0,
+        mirostat=0,
+        mirostat_lr=0.1,
+        mirostat_ent=5.0,
     )
 
     cli._load_model(args)
@@ -406,6 +419,19 @@ def test_load_model_failure(cli: LlamaCLI, test_model_path, mocker: MockerFixtur
         no_perf=False,
         n_predict=-1,
         keep=0,
+        seed=-1,
+        temp=0.8,
+        top_k=40,
+        top_p=0.95,
+        min_p=0.05,
+        typical=1.0,
+        repeat_last_n=64,
+        repeat_penalty=1.1,
+        frequency_penalty=0.0,
+        presence_penalty=0.0,
+        mirostat=0,
+        mirostat_lr=0.1,
+        mirostat_ent=5.0,
     )
 
     with pytest.raises(SystemExit):
@@ -544,3 +570,51 @@ def test_run_context_size_validation(cli, mocker: MockerFixture):
     mock_print.assert_called()
     # Context size should be adjusted to 8
     assert mock_parse.return_value.ctx_size == 8
+
+
+def _chain_names(model_path, mocker: MockerFixture, *flags):
+    """Link names of the sampler chain LlamaCLI builds from ``flags``."""
+    import gc
+
+    import inferna.llama.llama_cpp as cy
+
+    cli = LlamaCLI()
+    mocker.patch("sys.argv", ["test_cli", "-m", model_path, *flags])
+    args = cli._parse_args()
+    cli.model = cy.LlamaModel(model_path, verbose=False)
+    cli.vocab = cli.model.get_vocab()
+    p = cy.LlamaContextParams()
+    p.n_ctx = 128
+    cli.ctx = cy.LlamaContext(cli.model, p)
+    cli.sampler = cy.LlamaSampler()
+    cli._add_sampling(args)
+    names = [cli.sampler.chain_get(i).name() for i in range(len(cli.sampler))]
+    del cli
+    gc.collect()
+    return names
+
+
+@pytest.mark.parametrize(
+    "flags,expected",
+    [
+        ((), ["penalties", "top-k", "top-p", "min-p", "temp", "dist"]),
+        (("--temp", "0"), ["penalties", "greedy"]),
+        (
+            ("--repeat-penalty", "1.0", "--top-k", "0", "--typical", "0.9"),
+            ["typical", "top-p", "min-p", "temp", "dist"],
+        ),
+        (("--repeat-penalty", "1.0", "--mirostat", "2"), ["temp", "mirostat-v2"]),
+    ],
+    ids=["defaults", "greedy", "typical", "mirostat2"],
+)
+def test_sampling_flags_build_chain(model_path, mocker: MockerFixture, flags, expected):
+    """The sampling flags configure the chain; they were once parsed and ignored."""
+    assert _chain_names(model_path, mocker, *flags) == expected
+
+
+@pytest.mark.parametrize("flag", ["--tfs", "--lora", "--logit-bias", "--chat-template"])
+def test_unimplemented_flags_rejected(cli: LlamaCLI, test_model_path, mocker: MockerFixture, flag):
+    """Flags the CLI does not implement fail instead of being silently ignored."""
+    mocker.patch("sys.argv", ["test_cli", "-m", test_model_path, flag, "x"])
+    with pytest.raises(SystemExit):
+        cli._parse_args()

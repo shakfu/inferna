@@ -137,11 +137,15 @@ check:
 	done
 	@echo "OK: all wheels in dist/ are repaired CI wheels"
 
+# PyPI gets the inferna abi3 wheels only; GPU (inferna_<backend>-*) and
+# free-threaded (cp31Xt) wheels stay on the GitHub release.
+PYPI_WHEELS = dist/inferna-*-cp312-abi3-*.whl
+
 publish: check
-	@uv run twine upload dist/*.whl
+	@uv run twine upload $(PYPI_WHEELS)
 
 publish-test: check
-	@uv run twine upload --repository testpypi dist/*.whl
+	@uv run twine upload --repository testpypi $(PYPI_WHEELS)
 
 # =============================================================================
 # Testing

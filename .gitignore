@@ -185,6 +185,7 @@ cython_debug/
 # claude
 .claude
 CLAUDE.md
+REVIEW.md
 
 site/
 

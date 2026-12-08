@@ -82,7 +82,7 @@ class Chat:
         self,
         model_path: str,
         n_ctx: int = 2048,
-        ngl: int = DEFAULT_N_GPU_LAYERS,
+        n_gpu_layers: int = DEFAULT_N_GPU_LAYERS,
         max_tokens: int = DEFAULT_MAX_TOKENS,
         temperature: float = DEFAULT_TEMPERATURE,
         top_k: int = DEFAULT_TOP_K,
@@ -115,7 +115,7 @@ class Chat:
 
         # Initialize model
         model_params = LlamaModelParams()
-        model_params.n_gpu_layers = ngl
+        model_params.n_gpu_layers = n_gpu_layers
         self.model = LlamaModel(model_path, model_params)
 
         # Get vocab
@@ -180,7 +180,7 @@ class Chat:
         # Store parameters for creating fresh contexts
         self.model_path = model_path
         self.n_ctx = n_ctx
-        self.ngl = ngl
+        self.n_gpu_layers = n_gpu_layers
         self.max_tokens = max_tokens
         self.n_threads = n_threads
         self.n_threads_batch = n_threads_batch
@@ -511,7 +511,7 @@ def main() -> None:
         chat = Chat(
             args.model,
             n_ctx=args.context,
-            ngl=args.n_gpu_layers,
+            n_gpu_layers=args.n_gpu_layers,
             max_tokens=args.max_tokens,
             temperature=args.temperature,
             top_k=args.top_k,
