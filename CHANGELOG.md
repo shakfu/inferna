@@ -20,9 +20,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ---
 
-## [Unreleased]
+## [1.0.0]
 
-Phases 1 to 8 of [docs/dev/inferna-restructured.md](docs/dev/inferna-restructured.md). Ports the binding, CLI, build and download fixes of cyllama `1.0.0a1` (section 9). Removes the agent, RAG, integration and server layers (section 8); they remain in [cyllama](https://github.com/shakfu/cyllama). Links the three bindings into one extension (section 5.1). Supports free-threaded CPython (section 7).
+Ports the binding, CLI, build and download fixes of cyllama `1.0.0a1`. Removes the agent, RAG, integration and server layers; they remain in [cyllama](https://github.com/shakfu/cyllama). Links the three bindings into one extension. Supports free-threaded CPython.
 
 ### Added
 
@@ -212,7 +212,7 @@ Phases 1 to 8 of [docs/dev/inferna-restructured.md](docs/dev/inferna-restructure
 
 - **A per-call `GenerationConfig` that changes `n_gpu_layers`, `main_gpu`, `split_mode` or `tensor_split` raises `ValueError`.** `LLM` reads them only when it loads the model, so the per-call values were ignored.
 
-- **GPU wheels are published on GitHub releases only.** PyPI carries the `inferna` CPU and Metal abi3 wheels; `make publish` uploads only `inferna-*-cp312-abi3-*.whl`.
+- **`make publish` uploads only abi3 and free-threaded release wheels.** It previously uploaded `dist/*.whl`, which included any local version-specific build. It also fails when `dist/` holds no release wheel.
 
 - **`LLM` and `AsyncLLM` run on `core.Session`, `TokenStream` and `core.Embedder`.** `GenerationConfig`, `Response` and the method signatures are unchanged. What differs:
   - `LLM.model` is a `core.Model`, and `LLM.vocab` is gone; use `llm.model.tokenize` and `detokenize`. `load_lora` returns a `core.LoraAdapter` (`Model.load_lora`, `Session.set_loras`).

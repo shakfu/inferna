@@ -41,10 +41,10 @@ pip install inferna
 
 ### GPU-Accelerated Variants
 
-GPU wheels are not on PyPI. Download them from the [GitHub releases](https://github.com/shakfu/inferna/releases) and install the file:
+GPU variants are separate PyPI packages:
 
 ```bash
-pip install ./inferna_cuda12-<version>-cp312-abi3-<platform>.whl
+pip install inferna-cuda12
 ```
 
 | Distribution | Backend | Platforms |
@@ -58,11 +58,11 @@ All GPU variants install the same `inferna` Python package -- only the compiled 
 
 ### Wheel formats
 
-- PyPI: the `inferna` distribution only, one `cp312-abi3` wheel per platform (CPU on Linux and Windows, Metal on macOS arm64). It imports on Python 3.12 and later with the GIL.
+- `inferna`: CPU on Linux and Windows, Metal on macOS arm64. Each platform has a `cp312-abi3` wheel, which imports on Python 3.12 and later with the GIL, and free-threaded `cp314t` and `cp315t` wheels.
 
-- GitHub release only: the GPU distributions above.
+- GPU distributions: `cp312-abi3` wheels, plus `cp314t` wheels for CUDA 12.4 (Linux).
 
-- GitHub release only: free-threaded `cp314t` and `cp315t` wheels for CPU (Linux, Windows) and Metal (macOS arm64), and `cp314t` wheels for CUDA 12.4 (Linux).
+PyPI and each GitHub release carry the same wheels.
 
 See [README: Python version and wheels](https://github.com/shakfu/inferna#python-version-and-wheels).
 

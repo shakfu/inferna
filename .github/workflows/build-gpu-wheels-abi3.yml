@@ -15,9 +15,8 @@ name: build-gpu-wheels-abi3
 #                                        (dynamic link_mode only)
 #   workflow_dispatch against a branch -> build only
 #
-# Every backend builds by default, Windows included: those wheels are
-# not on PyPI, so the GitHub release is where they ship. Untick a
-# backend on dispatch to skip it.
+# Every backend builds by default, Windows included. Untick a backend on
+# dispatch to skip it.
 #
 # The CPU/Metal wheels attach to the same release from
 # build-cibw-abi3.yml. Both use softprops/action-gh-release, which creates

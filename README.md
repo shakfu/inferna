@@ -82,7 +82,7 @@ This installs the CPU backend on Linux and Windows, and the Metal backend on mac
 
 ### GPU variants
 
-GPU wheels are not on PyPI. Each [GitHub release](https://github.com/shakfu/inferna/releases) carries them as separate distributions, dynamically linked:
+GPU variants are separate PyPI packages, dynamically linked:
 
 | Distribution | Backend | Platforms |
 |---|---|---|
@@ -91,10 +91,8 @@ GPU wheels are not on PyPI. Each [GitHub release](https://github.com/shakfu/infe
 | `inferna-sycl` | Intel, oneAPI SYCL 2025.3 | Linux x86_64 |
 | `inferna-vulkan` | Vulkan | Linux x86_64, Windows x86_64 |
 
-Download the wheel for your platform from the release and install the file:
-
 ```sh
-pip install ./inferna_cuda12-<version>-cp312-abi3-<platform>.whl
+pip install inferna-cuda12
 ```
 
 Every variant installs the same `inferna` Python package; only the compiled backend differs. Install one at a time, since each replaces the others. Each requires the matching driver or runtime on the host.
@@ -492,7 +490,7 @@ Split modes:
 
 ### Prebuilt wheels
 
-PyPI carries the `inferna` distribution only, as `cp312-abi3` wheels:
+PyPI carries `cp312-abi3` wheels and free-threaded `cp314t` and `cp315t` wheels of `inferna`:
 
 | Package | Backend | Platform | Arch | Linking |
 |---|---|---|---|---|
@@ -500,11 +498,7 @@ PyPI carries the `inferna` distribution only, as `cp312-abi3` wheels:
 | `inferna` | CPU | Windows | x86_64 | static |
 | `inferna` | Metal | macOS | arm64 | static |
 
-The GitHub release for each tag also carries:
-
-- The GPU distributions in [GPU variants](#gpu-variants), dynamically linked.
-
-- Free-threaded `cp314t` and `cp315t` wheels for CPU (Linux, Windows) and Metal (macOS arm64), and `cp314t` wheels for CUDA 12.4 (Linux).
+It also carries the GPU distributions in [GPU variants](#gpu-variants), dynamically linked, with `cp314t` wheels for CUDA 12.4 (Linux). Each GitHub release carries every wheel.
 
 macOS Intel is not supported. Planned platforms are tracked in [TODO.md](TODO.md).
 
@@ -586,7 +580,7 @@ make leaks            # RSS growth over 10 cycles, 20% threshold
 
 # Publishing
 make check            # validate wheels with twine
-make publish          # upload to PyPI (CPU and Metal abi3 wheels only)
+make publish          # upload the release wheels in dist/ to PyPI
 make publish-test     # upload to TestPyPI
 ```
 
