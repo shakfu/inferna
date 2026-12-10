@@ -78,12 +78,12 @@ jobs:
           key: deps-${{ inputs.wheel_kind == 'abi3' && 'abi3-' || '' }}cuda-windows-${{ inputs.link_mode }}-${{ hashFiles('scripts/manage.py', 'scripts/versions.toml', 'scripts/patches/*.patch', 'scripts/cmake/*.cmake', 'pyproject.toml', '.github/workflows/_gpu-build-cuda-windows.yml') }}
 
       - name: Install CUDA Toolkit 12.4
-        uses: Jimver/cuda-toolkit@v0.2.21
+        uses: Jimver/cuda-toolkit@v0.2.36
         id: cuda-toolkit
         with:
           cuda: '12.4.0'
           method: 'network'
-          sub-packages: '["nvcc", "cudart", "cublas", "cublas_dev", "visual_studio_integration"]'
+          sub-packages: '["nvcc", "cudart", "cublas", "cublas_dev", "nvml_dev", "visual_studio_integration"]'
 
       - name: Verify CUDA installation
         shell: bash

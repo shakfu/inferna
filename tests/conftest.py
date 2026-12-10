@@ -13,8 +13,8 @@ from pathlib import Path
 
 import pytest
 
-# Project root
-ROOT = Path.cwd()
+# Anchor to this file, not the cwd: cibuildwheel runs tests from a scratch dir.
+ROOT = Path(__file__).resolve().parent.parent
 # Optional models; INFERNA_MODELS_DIR points tests at another download location
 MODELS_DIR = Path(os.environ.get("INFERNA_MODELS_DIR", ROOT / "models"))
 

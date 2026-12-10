@@ -3211,7 +3211,13 @@ class Application(ShellCmd, metaclass=MetaCommander):
                     "https://developer.download.nvidia.com/compute/cuda/repos/rhel7/x86_64/cuda-rhel7.repo",
                 ],
             ],
-            "packages": ["cuda-nvcc-12-4", "cuda-cudart-devel-12-4", "cuda-driver-devel-12-4", "libcublas-devel-12-4"],
+            "packages": [
+                "cuda-nvcc-12-4",
+                "cuda-cudart-devel-12-4",
+                "cuda-driver-devel-12-4",
+                "cuda-nvml-devel-12-4",
+                "libcublas-devel-12-4",
+            ],
             "post_cmds": [
                 ["bash", "-c", "ln -s /usr/local/cuda-12.4 /usr/local/cuda"],
             ],
