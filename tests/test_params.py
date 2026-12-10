@@ -1,6 +1,7 @@
 import pytest
 # pytest.skip(allow_module_level=True)
 
+import gc
 import platform
 
 from pytest import approx
@@ -146,48 +147,31 @@ def test_model_params_tensor_split_validation():
         params.tensor_split = [0.5] * (max_devices + 1)
 
 
-def test_model_params_kv_overrides():
-    """kv_overrides round-trips through the owned, empty-key-terminated array."""
+def test_model_params_kv_overrides_list_deprecated():
+    """The pre-1.1 list[LlamaModelKvOverride] form still works, converted to the dict form."""
     params = cy.LlamaModelParams()
-    assert params.kv_overrides == []
-
     o_bool = cy.LlamaModelKvOverride()
     o_bool.tag = cy.LLAMA_KV_OVERRIDE_TYPE_BOOL
     o_bool.key = "general.some_flag"
     o_bool.val_bool = True
-
     o_int = cy.LlamaModelKvOverride()
     o_int.tag = cy.LLAMA_KV_OVERRIDE_TYPE_INT
     o_int.key = "general.some_int"
     o_int.val_i64 = 42
-
     o_str = cy.LlamaModelKvOverride()
     o_str.tag = cy.LLAMA_KV_OVERRIDE_TYPE_STR
     o_str.key = "general.some_str"
     o_str.val_str = "hello"
+    with pytest.warns(DeprecationWarning, match="dict"):
+        params.kv_overrides = [o_bool, o_int, o_str]
+    assert params.kv_overrides == {"general.some_flag": True, "general.some_int": 42, "general.some_str": "hello"}
+    with pytest.warns(DeprecationWarning):
+        params.kv_overrides = []  # an empty list clears, as before
+    assert params.kv_overrides is None
 
-    params.kv_overrides = [o_bool, o_int, o_str]
-    got = params.kv_overrides
-    assert len(got) == 3  # terminator is not surfaced
-    assert got[0].key == "general.some_flag"
-    assert got[0].tag == cy.LLAMA_KV_OVERRIDE_TYPE_BOOL
-    assert got[0].val_bool is True
-    assert got[1].key == "general.some_int"
-    assert got[1].val_i64 == 42
-    assert got[2].key == "general.some_str"
-    assert got[2].val_str == "hello"
-
-    # Clearing
-    params.kv_overrides = []
-    assert params.kv_overrides == []
-
-
-def test_model_params_kv_override_empty_key_rejected():
-    params = cy.LlamaModelParams()
     bad = cy.LlamaModelKvOverride()  # key defaults to empty
     bad.tag = cy.LLAMA_KV_OVERRIDE_TYPE_INT
-    bad.val_i64 = 1
-    with pytest.raises(ValueError):
+    with pytest.warns(DeprecationWarning), pytest.raises(ValueError, match="empty"):
         params.kv_overrides = [bad]
 
 
@@ -330,6 +314,90 @@ def test_default_model_quantize_params():
     assert params.pure == False
     assert params.keep_split == False
     assert params.max_buf_size == 8 * 1024 * 1024 * 1024  # 8 GiB default
+    assert params.abort_callback is None
+    with pytest.raises(TypeError, match="callable"):
+        params.abort_callback = 1
+
+
+def test_model_quantize_abort(model_path, tmp_path):
+    params = cy.LlamaModelQuantizeParams()
+    params.ftype = 2  # LLAMA_FTYPE_MOSTLY_Q4_0
+    params.allow_requantize = True
+    calls = []
+    params.abort_callback = lambda: calls.append(1) or True
+    with pytest.raises(InterruptedError, match="abort_callback"):
+        cy.llama_model_quantize(model_path, str(tmp_path / "out.gguf"), params)
+    assert calls == [1]  # polled before the first tensor
+
+
+def test_quantize_imatrix_and_targets():
+    params = cy.LlamaModelQuantizeParams()
+    assert params.target_bpw == -1.0 and params.target_size == -1
+    params.imatrix = {"blk.0.attn_q.weight": [1.0, 2.0], "empty": []}
+    assert params.imatrix == {"blk.0.attn_q.weight": [1.0, 2.0], "empty": []}
+    params.target_bpw = 4.5
+    params.target_size = 1 << 30
+    assert params.target_bpw == 4.5 and params.target_size == 1 << 30
+    with pytest.raises(TypeError, match="dict"):
+        params.imatrix = [1.0]
+    with pytest.raises(TypeError, match="tensor names"):
+        params.imatrix = {"": [1.0]}
+
+
+def test_model_quantize_receives_imatrix(model_path, tmp_path):
+    # upstream rejects a non-finite imatrix before it polls abort_callback,
+    # so the error type shows whether the imatrix reached llama_model_quantize
+    params = cy.LlamaModelQuantizeParams()
+    params.ftype = 2  # LLAMA_FTYPE_MOSTLY_Q4_0
+    params.abort_callback = lambda: True
+    params.imatrix = {"blk.0.attn_q.weight": [float("nan")]}
+    with pytest.raises(RuntimeError, match="llama_model_quantize failed"):
+        cy.llama_model_quantize(model_path, str(tmp_path / "out.gguf"), params)
+
+
+@pytest.mark.parametrize("cls", [cy.LlamaModelParams, cy.LlamaModelQuantizeParams])
+def test_kv_overrides_setter(cls):
+    params = cls()
+    assert params.kv_overrides is None
+    kv = {"a.b": True, "a.i": -3, "a.f": 0.5, "a.s": "x" * 127}
+    params.kv_overrides = kv
+    assert params.kv_overrides == kv
+    params.kv_overrides = None
+    assert params.kv_overrides is None
+    with pytest.raises(TypeError, match="dict"):
+        params.kv_overrides = "a=1"
+    with pytest.raises(TypeError, match="non-empty"):
+        params.kv_overrides = {"": 1}
+    with pytest.raises(TypeError, match="bool, int, float or str"):
+        params.kv_overrides = {"a": [1]}
+    with pytest.raises(ValueError, match="127 bytes"):
+        params.kv_overrides = {"k" * 128: 1}
+    with pytest.raises(ValueError, match="127 bytes"):
+        params.kv_overrides = {"a": "x" * 128}
+    with pytest.raises(OverflowError):
+        params.kv_overrides = {"a": 1 << 63}
+
+
+def test_model_kv_overrides_apply_at_load(model_path):
+    params = cy.LlamaModelParams()
+    params.n_gpu_layers = 0
+    params.kv_overrides = {"llama.context_length": 4096}
+    model = cy.LlamaModel(model_path, params)
+    assert model.n_ctx_train == 4096
+    del model
+    gc.collect()
+
+
+def test_model_quantize_writes_kv_overrides(model_path, tmp_path):
+    params = cy.LlamaModelQuantizeParams()
+    params.only_copy = True
+    kv = {"x.s": "hi", "x.i": 7, "x.f": 0.5, "x.b": True}
+    params.kv_overrides = kv
+    out = tmp_path / "out.gguf"
+    cy.llama_model_quantize(model_path, str(out), params)
+    ctx = cy.GGUFContext.from_file(str(out))
+    assert {k: ctx.get_value(k) for k in kv} == kv
+    ctx.close()
 
 
 def test_quantize_params_max_buf_size_roundtrip():
@@ -344,7 +412,7 @@ def test_quantize_params_max_buf_size_roundtrip():
 def test_quantize_params_imatrix_roundtrip():
     """Importance-matrix data round-trips through the owned, name-terminated array."""
     params = cy.LlamaModelQuantizeParams()
-    assert params.imatrix == {}
+    assert params.imatrix is None
 
     params.imatrix = {
         "blk.0.attn_q.weight": [0.5, 0.25, 0.125],
@@ -356,7 +424,7 @@ def test_quantize_params_imatrix_roundtrip():
     assert [approx(x) for x in got["blk.0.attn_q.weight"]] == [0.5, 0.25, 0.125]
 
     params.imatrix = None
-    assert params.imatrix == {}
+    assert params.imatrix is None
 
 
 def test_quantize_function_is_exposed():

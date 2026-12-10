@@ -30,6 +30,12 @@ payload; each carries its own rationale in a header above the diff.
 sd.cpp compiles llama.cpp's ggml tree in place (`SD_GGML_SOURCE_DIR`), so it
 gets that tree's MSL pin.
 
+`ggml-metal-pin-msl-version-set-lang` was rebased for llama.cpp `b12977`, which
+inserted `MTLGPUFamilyApple10_GGML` next to `MTLLanguageVersion4_0_GGML`
+(ggml-org/llama.cpp#33272). The hunk that marked that constant unused is gone;
+a `(void)` reference replaces it. A context-only rebase would have broken the
+patch on whisper.cpp `v1.9.5`, which lacks the new line.
+
 `diag-mask-inf-removed` builds the causal mask as
 `ggml_tri(ggml_fill(zeros, -inf), UPPER)`. Both forms write -inf where
 `i0 > i1` and 0 elsewhere. The CPU and Metal `tri` kernels select rather than

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <memory>
 #include <stdexcept>
 
 namespace inferna::core {
@@ -41,8 +42,33 @@ bool utf8_cont_ok(unsigned char c, int i, unsigned char b) {
     return true;
 }
 
-// Thrown by decode_tokens when the abort callback stopped llama_decode.
+// Thrown by decode_tokens when the abort callback stopped llama_process.
 struct Cancelled {};
+
+using ExtPtr = std::unique_ptr<llama_batch_ext, void (*)(llama_batch_ext*)>;
+
+ExtPtr new_ext(llama_context* ctx) {
+    ExtPtr b(llama_batch_ext_init(ctx), llama_batch_ext_free);
+    if (!b) throw std::bad_alloc();
+    return b;
+}
+
+// Adds one token entry; llama_batch_ext_add_token returns a negative code on error.
+void add_entry(llama_batch_ext* b, llama_token t, llama_pos pos, llama_seq_id seq, bool logits) {
+    int32_t idx = llama_batch_ext_add_token(b, seq, t);
+    if (idx < 0) throw std::invalid_argument("cannot add token " + std::to_string(t) + " to the batch (code " +
+                                             std::to_string(idx) + ")");
+    llama_batch_ext_set_pos(b, idx, &pos);
+    llama_batch_ext_set_output_logits(b, idx, logits);
+}
+
+// Decodes tokens[0..k) on sequence 0 after its last position; only the last outputs logits.
+int decode_seq0(llama_context* ctx, llama_batch_ext* b, const llama_token* tokens, int k) {
+    llama_pos pos = llama_memory_seq_pos_max(llama_get_memory(ctx), 0) + 1;
+    llama_batch_ext_clear(b);
+    for (int j = 0; j < k; ++j) add_entry(b, tokens[j], pos + j, 0, j == k - 1);
+    return llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, b);
+}
 
 const char kReplacement[] = "\xEF\xBF\xBD";  // U+FFFD
 
@@ -422,14 +448,13 @@ void Session::reset() {
 
 void Session::decode_tokens(const llama_token* tokens, int n) {
     const int n_batch = (int) llama_n_batch(ctx_);
+    ExtPtr b = new_ext(ctx_);
     for (int i = 0; i < n; i += n_batch) {
         const int k = std::min(n_batch, n - i);
-        // positions continue from the last one in the memory
-        llama_batch b = llama_batch_get_one(const_cast<llama_token*>(tokens + i), k);
-        int rc = llama_decode(ctx_, b);
+        int rc = decode_seq0(ctx_, b.get(), tokens + i, k);
         if (rc == 2) throw Cancelled{};
         if (rc == 1) throw std::runtime_error("no KV slot for the batch; the context is full");
-        if (rc != 0) throw std::runtime_error("llama_decode failed with code " + std::to_string(rc));
+        if (rc != 0) throw std::runtime_error("llama_process failed with code " + std::to_string(rc));
     }
 }
 
@@ -499,6 +524,7 @@ GenerateResult Session::generate(const std::string& prompt, const GenerateOption
     const auto t1 = std::chrono::steady_clock::now();
 
     SeqGen gen(*model_, opts, r, &sink);
+    ExtPtr ext = new_ext(ctx_);
     std::vector<llama_token_data> cur;
     for (int i = 0; i < opts.max_tokens; ++i) {
         if (cancel_.load() || !gen.sink_ok()) { r.finish_reason = "cancelled"; break; }
@@ -509,13 +535,12 @@ GenerateResult Session::generate(const std::string& prompt, const GenerateOption
         if (rc != SAMPLE_OK) throw std::runtime_error("no logits to sample from");
         if (!gen.accept(tok, [&] { return logprob_of(tok, opts.top_logprobs, -1); })) break;
 
-        llama_batch b = llama_batch_get_one(&tok, 1);
-        int drc = llama_decode(ctx_, b);
+        int drc = decode_seq0(ctx_, ext.get(), &tok, 1);
         if (drc == 2) { r.finish_reason = "cancelled"; cached_.clear(); break; }
         if (drc == 1) { r.finish_reason = "length"; break; }  // the context is full; the KV is unchanged
         if (drc != 0) {
             cached_.clear();
-            throw std::runtime_error("llama_decode failed with code " + std::to_string(drc));
+            throw std::runtime_error("llama_process failed with code " + std::to_string(drc));
         }
         cached_.push_back(tok);
     }
@@ -560,23 +585,22 @@ std::vector<GenerateResult> Session::generate_batch(const std::vector<std::strin
     }
 
     const int32_t n_batch = (int32_t) llama_n_batch(ctx_);
-    std::unique_ptr<llama_batch, void (*)(llama_batch*)> batch(new llama_batch(llama_batch_init(n_batch, 0, 1)),
-                                                               [](llama_batch* b) { llama_batch_free(*b); delete b; });
+    ExtPtr batch = new_ext(ctx_);
+    int32_t n_tokens = 0;  // entries in batch
+    auto clear = [&]() {
+        llama_batch_ext_clear(batch.get());
+        n_tokens = 0;
+    };
     auto add = [&](llama_token t, llama_pos pos, llama_seq_id seq, bool logits) {
-        llama_batch& b = *batch;
-        b.token[b.n_tokens] = t;
-        b.pos[b.n_tokens] = pos;
-        b.n_seq_id[b.n_tokens] = 1;
-        b.seq_id[b.n_tokens][0] = seq;
-        b.logits[b.n_tokens] = logits;
-        ++b.n_tokens;
+        add_entry(batch.get(), t, pos, seq, logits);
+        ++n_tokens;
     };
     // 0 ok, 1 full, 2 cancelled
     auto decode = [&]() {
-        int rc = llama_decode(ctx_, *batch);
+        int rc = llama_process(ctx_, LLAMA_PROCESS_TYPE_DECODE, batch.get());
         if (rc != 0 && rc != 1 && rc != 2) {
             reset();
-            throw std::runtime_error("llama_decode failed with code " + std::to_string(rc));
+            throw std::runtime_error("llama_process failed with code " + std::to_string(rc));
         }
         return rc;
     };
@@ -608,11 +632,11 @@ std::vector<GenerateResult> Session::generate_batch(const std::vector<std::strin
         std::vector<std::pair<size_t, int32_t>> ready;  // (sequence, row) whose last token is in this chunk
         size_t s = 0, i = 0;
         while (s < n && !stopped) {
-            batch->n_tokens = 0;
+            clear();
             ready.clear();
-            while (s < n && batch->n_tokens < n_batch) {
+            while (s < n && n_tokens < n_batch) {
                 bool last = i + 1 == toks[s].size();
-                if (last) ready.push_back({s, batch->n_tokens});
+                if (last) ready.push_back({s, n_tokens});
                 add(toks[s][i], (llama_pos) i, (llama_seq_id) s, last);
                 if (++i == toks[s].size()) { pos[s] = (llama_pos) i; ++s; i = 0; }
             }
@@ -632,7 +656,7 @@ std::vector<GenerateResult> Session::generate_batch(const std::vector<std::strin
 
     while (!stopped) {
         if (cancel_.load()) { end_all("cancelled", active); break; }
-        batch->n_tokens = 0;
+        clear();
         std::vector<size_t> rows;
         for (size_t s = 0; s < n; ++s) {
             if (!active[s]) continue;

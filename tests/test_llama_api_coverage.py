@@ -103,7 +103,10 @@ KNOWN_UNWRAPPED = {
         "mtmd_gen_audio_process": _MTMD_GEN_LOW,
         "mtmd_gen_audio_read_tensor": _MTMD_GEN_LOW,
         "mtmd_gen_inp_default": _MTMD_GEN_LOW,
-        **{f"mtmd_gen_state_{n}": _MTMD_GEN_LOW for n in ("params_default", "init", "free", "reset", "set_ref")},
+        **{
+            f"mtmd_gen_state_{n}": _MTMD_GEN_LOW
+            for n in ("params_default", "init", "free", "reset", "set_ref", "get_ref_codes")
+        },
         "mtmd_input_chunk_copy": _MTMD_CHUNK,
         "mtmd_input_chunk_get_placeholder": _MTMD_CHUNK,
         "mtmd_input_chunk_save": _MTMD_CHUNK,
@@ -151,6 +154,9 @@ KNOWN_UNBOUND_FIELDS = {
     "llama_model_params.devices": "NULL-terminated device list; not bound yet, split_mode and main_gpu are",
     "llama_model_quantize_params.tt_overrides": "pointer array; not bound yet",
     "llama_model_quantize_params.prune_layers": "pointer array; not bound yet",
+    "llama_model_quantize_params.state_file": "target-bpw search resume file; not bound yet",
+    "llama_model_quantize_params.target_exclude": "type array; not bound yet",
+    "mtmd_helper_video_init_params.decoder": "application video decoder callbacks; MtmdVideo uses ffmpeg",
     **{
         f"llama_sampler_i.{f}": "optional; Python samplers leave it NULL"
         for f in (
@@ -285,7 +291,12 @@ def test_known_unbound_fields_are_current(native_source):
     fields = {f"{s}.{f}" for h in HEADERS for s, fs in _struct_fields(h).items() for f in fs}
     gone = sorted(k for k in KNOWN_UNBOUND_FIELDS if k not in fields)
     assert not gone, f"KNOWN_UNBOUND_FIELDS names no longer in the headers: {gone}"
-    bound = sorted(k for k in KNOWN_UNBOUND_FIELDS if _used(k.split(".")[1], native_source))
+    # a name shared by several structs is "used" when any one of them binds it
+    names = [f.split(".")[1] for f in fields]
+    shared = {n for n in names if names.count(n) > 1}
+    bound = sorted(
+        k for k in KNOWN_UNBOUND_FIELDS if k.split(".")[1] not in shared and _used(k.split(".")[1], native_source)
+    )
     assert not bound, f"now bound; remove from KNOWN_UNBOUND_FIELDS: {bound}"
 
 
@@ -331,7 +342,8 @@ def test_known_unbound_enumerators_are_current(native_source):
 def test_header_parse_is_not_empty():
     # the regexes would otherwise pass vacuously after a header reformat
     assert len(_api_functions("llama.h")) > 200
-    assert "llama_decode" in _api_functions("llama.h")
+    assert "llama_process" in _api_functions("llama.h")
+    assert "llama_decode" not in _api_functions("llama.h")  # DEPRECATED(...) spans lines
     assert "mtmd_tokenize" in _api_functions("mtmd.h")
     assert "gguf_init_from_file" in _api_functions("gguf.h")
     assert "n_batch" in _struct_fields("llama.h")["llama_context_params"]

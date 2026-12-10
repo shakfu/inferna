@@ -593,6 +593,7 @@ def test_media_marker_and_model_can_chat():
         "audio",
         "video",
         "audio_stream",
+        "audio_duplex",
         "text_gen",
         "audio_gen",
         "audio_gen_spk_ref",
@@ -627,6 +628,41 @@ def test_tts_only_model_cannot_chat():
     assert caps["audio_gen"] and not caps["chat"] and not caps["vision"]
     del mtmd, ctx, model
     gc.collect()
+
+
+def _png_1x1() -> bytes:
+    import struct
+    import zlib
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    ihdr = struct.pack(">IIBBBBB", 3, 2, 8, 2, 0, 0, 0)  # 3x2 RGB
+    raw = b"".join(b"\x00" + b"\x00" * 9 for _ in range(2))
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+
+
+class TestGetMediaMeta:
+    def test_audio(self):
+        from conftest import ROOT
+        import inferna.llama.llama_cpp as cy
+
+        meta = cy.get_media_meta((ROOT / "tests" / "samples" / "jfk.wav").read_bytes())
+        assert meta["type"] == cy.MtmdMediaType.AUDIO
+        assert meta["sample_rate"] == 16000
+        assert meta["duration"] == pytest.approx(11.0, abs=0.1)
+
+    def test_image(self):
+        import inferna.llama.llama_cpp as cy
+
+        meta = cy.get_media_meta(_png_1x1())
+        assert meta["type"] == cy.MtmdMediaType.IMAGE
+        assert (meta["width"], meta["height"]) == (3, 2)
+
+    def test_unrecognized(self):
+        import inferna.llama.llama_cpp as cy
+
+        assert cy.get_media_meta(b"not a media file") is None
 
 
 if __name__ == "__main__":

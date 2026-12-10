@@ -56,12 +56,14 @@ MtmdInputChunks = _N.MtmdInputChunks
 MtmdInputChunkType = _N.MtmdInputChunkType
 MtmdGenAudioType = _N.MtmdGenAudioType
 MtmdGenAudioOutMode = _N.MtmdGenAudioOutMode
+MtmdMediaType = _N.MtmdMediaType
 MtmdBatch = _N.MtmdBatch
 MtmdVideo = _N.MtmdVideo
 MtmdResampler = _N.MtmdResampler
 MtmdAudioGenerator = _N.MtmdAudioGenerator
 get_default_media_marker = _N.get_default_media_marker
 get_mmproj_caps = _N.get_mmproj_caps
+get_media_meta = _N.get_media_meta
 
 # Module-level functions
 set_log_callback = _N.set_log_callback
@@ -327,6 +329,11 @@ LLAMA_ATTENTION_TYPE_CAUSAL = _N.LLAMA_ATTENTION_TYPE_CAUSAL
 LLAMA_ATTENTION_TYPE_NON_CAUSAL = _N.LLAMA_ATTENTION_TYPE_NON_CAUSAL
 LLAMA_PROCESS_TYPE_ENCODE = _N.LLAMA_PROCESS_TYPE_ENCODE
 LLAMA_PROCESS_TYPE_DECODE = _N.LLAMA_PROCESS_TYPE_DECODE
+LLAMA_DFLASH_VARIANT_NONE = _N.LLAMA_DFLASH_VARIANT_NONE
+LLAMA_DFLASH_VARIANT_DFLASH = _N.LLAMA_DFLASH_VARIANT_DFLASH
+LLAMA_DFLASH_VARIANT_DFLASH2 = _N.LLAMA_DFLASH_VARIANT_DFLASH2
+LLAMA_DFLASH_VARIANT_DSPARK = _N.LLAMA_DFLASH_VARIANT_DSPARK
+LLAMA_DFLASH_VARIANT_LILICORR = _N.LLAMA_DFLASH_VARIANT_LILICORR
 GGUF_TYPE_UINT8 = _N.GGUF_TYPE_UINT8
 GGUF_TYPE_INT8 = _N.GGUF_TYPE_INT8
 GGUF_TYPE_UINT16 = _N.GGUF_TYPE_UINT16

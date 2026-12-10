@@ -126,6 +126,59 @@ extern "C" bool _llama_progress_cb(float progress, void* user_data) {
     }
 }
 
+// Empty-key-terminated llama_model_kv_override array built from a dict of key to bool, int, float or str.
+struct KvOverrideDict {
+    nb::object values = nb::none();  // copy of the dict, for the getter
+    std::vector<llama_model_kv_override> arr;
+
+    const llama_model_kv_override* assign(nb::handle v) {
+        if (v.is_none()) {
+            values = nb::none();
+            arr.clear();
+            return nullptr;
+        }
+        if (!nb::isinstance<nb::dict>(v))
+            throw nb::type_error(("kv_overrides must be a dict of metadata key to value, got " +
+                                  nb::cast<std::string>(nb::type_name(v.type()))).c_str());
+        std::vector<llama_model_kv_override> next;
+        for (auto [k, val] : nb::borrow<nb::dict>(v)) {
+            std::string key_repr = nb::cast<std::string>(nb::repr(k));
+            if (!nb::isinstance<nb::str>(k) || nb::len(k) == 0)
+                throw nb::type_error(("kv_overrides keys must be non-empty strings, got " + key_repr).c_str());
+            std::string key = nb::cast<std::string>(k);
+            llama_model_kv_override o{};
+            if (key.size() >= sizeof(o.key))
+                throw std::invalid_argument("kv_overrides key longer than 127 bytes: " + key_repr);
+            memcpy(o.key, key.data(), key.size());
+            if (nb::isinstance<nb::bool_>(val)) {  // before int: bool is an int subclass
+                o.tag = LLAMA_KV_OVERRIDE_TYPE_BOOL;
+                o.val_bool = nb::cast<bool>(val);
+            } else if (nb::isinstance<nb::int_>(val)) {
+                o.tag = LLAMA_KV_OVERRIDE_TYPE_INT;
+                o.val_i64 = PyLong_AsLongLong(val.ptr());
+                if (PyErr_Occurred()) throw nb::python_error();  // OverflowError
+            } else if (nb::isinstance<nb::float_>(val)) {
+                o.tag = LLAMA_KV_OVERRIDE_TYPE_FLOAT;
+                o.val_f64 = nb::cast<double>(val);
+            } else if (nb::isinstance<nb::str>(val)) {
+                std::string sv = nb::cast<std::string>(val);
+                if (sv.size() >= sizeof(o.val_str))
+                    throw std::invalid_argument("kv_overrides value for " + key_repr + " longer than 127 bytes");
+                o.tag = LLAMA_KV_OVERRIDE_TYPE_STR;
+                memcpy(o.val_str, sv.data(), sv.size());
+            } else {
+                throw nb::type_error(("kv_overrides value for " + key_repr + " must be bool, int, float or str, got " +
+                                      nb::cast<std::string>(nb::type_name(val.type()))).c_str());
+            }
+            next.push_back(o);
+        }
+        next.push_back(llama_model_kv_override{});  // key[0] == 0 terminates
+        arr = std::move(next);
+        values = nb::steal(PyDict_Copy(v.ptr()));
+        return arr.data();
+    }
+};
+
 // =============================================================================
 // LlamaModelParams
 // =============================================================================
@@ -135,7 +188,7 @@ struct LlamaModelParamsW {
     nb::object progress_callback_obj;     // owns the Python callable lifetime
     std::vector<float> tensor_split_owned;
     // Owning backing for the two NULL/empty-terminated override arrays.
-    std::vector<llama_model_kv_override> kv_overrides_owned;
+    KvOverrideDict kv_overrides;  // p.kv_overrides points into this
     std::vector<llama_model_tensor_buft_override> tensor_buft_overrides_owned;
     std::vector<std::string> tensor_buft_patterns_owned;  // keeps pattern c_strs alive
 
@@ -177,14 +230,76 @@ struct LlamaContextParamsW {
 // LlamaModelQuantizeParams
 // =============================================================================
 
+// Name-terminated llama_model_imatrix_data array built from a dict of tensor name to floats.
+struct ImatrixArray {
+    bool set = false;
+    std::vector<std::string> names;
+    std::vector<std::vector<float>> data;
+    std::vector<llama_model_imatrix_data> arr;
+
+    // Returns the array for the params struct, or nullptr for None.
+    const llama_model_imatrix_data* assign(nb::handle v, const char* what) {
+        ImatrixArray next;
+        if (!v.is_none()) {
+            if (!nb::isinstance<nb::dict>(v))
+                throw nb::type_error((std::string(what) + " must be a dict of tensor name to floats, got " +
+                                      nb::cast<std::string>(nb::type_name(v.type()))).c_str());
+            for (auto [k, d] : nb::borrow<nb::dict>(v)) {
+                if (!nb::isinstance<nb::str>(k) || nb::len(k) == 0)
+                    throw nb::type_error((std::string(what) + " keys must be non-empty tensor names, got " +
+                                          nb::cast<std::string>(nb::repr(k))).c_str());
+                next.names.push_back(nb::cast<std::string>(k));
+                next.data.push_back(nb::cast<std::vector<float>>(d));
+            }
+            for (size_t i = 0; i < next.names.size(); ++i)
+                next.arr.push_back({next.names[i].c_str(), next.data[i].data(), next.data[i].size()});
+            next.arr.push_back({nullptr, nullptr, 0});
+            next.set = true;
+        }
+        *this = std::move(next);  // vector moves keep element addresses, so arr stays valid
+        return set ? arr.data() : nullptr;
+    }
+    nb::object get() const {
+        if (!set) return nb::none();
+        nb::dict out;
+        for (size_t i = 0; i < names.size(); ++i) out[names[i].c_str()] = nb::cast(data[i]);
+        return out;
+    }
+};
+
 struct LlamaModelQuantizeParamsW {
     llama_model_quantize_params p;
-    // Owning backing for the name-terminated importance-matrix array.
-    std::vector<std::string> imatrix_names_owned;
-    std::vector<std::vector<float>> imatrix_data_owned;
-    std::vector<llama_model_imatrix_data> imatrix_owned;
+    // p.imatrix / activations / statistics / stats_schema / kv_overrides point into these
+    ImatrixArray imatrix, activations, statistics;
+    std::vector<std::string> schema;
+    std::vector<const char*> schema_ptrs;
+    bool schema_set = false;
+    KvOverrideDict kv_overrides;
+    nb::object abort_callback = nb::none();  // installed by llama_model_quantize
     LlamaModelQuantizeParamsW() : p(llama_model_quantize_default_params()) {}
 };
+
+// Python abort_callback for llama_model_quantize; an exception also aborts, and is re-raised.
+struct QuantizeAbort {
+    nb::object fn;
+    bool aborted = false;
+    std::optional<nb::python_error> error;
+};
+
+extern "C" bool _quantize_abort_cb(void* data) {
+    auto* a = static_cast<QuantizeAbort*>(data);
+    nb::gil_scoped_acquire gil;
+    if (a->aborted) return true;
+    try {
+        a->aborted = nb::cast<bool>(a->fn());
+    } catch (nb::python_error& e) {
+        a->error.emplace(std::move(e));
+        a->aborted = true;
+    } catch (...) {
+        a->aborted = true;
+    }
+    return a->aborted;
+}
 
 // =============================================================================
 // LlamaSamplerChainParams
@@ -359,8 +474,9 @@ struct LlamaModelW {
         cached_n_embd_inp  = llama_model_n_embd_inp(ptr);
         cached_n_layer     = llama_model_n_layer(ptr);
         cached_n_layer_nextn = llama_model_n_layer_nextn(ptr);
-        cached_n_head      = llama_model_n_head(ptr);
-        cached_n_head_kv   = llama_model_n_head_kv(ptr);
+        // the head counts are per-layer; upstream aborts on a model with no layers (vocab_only)
+        cached_n_head      = cached_n_layer > 0 ? llama_model_n_head(ptr) : 0;
+        cached_n_head_kv   = cached_n_layer > 0 ? llama_model_n_head_kv(ptr) : 0;
         cached_n_ctx_train = llama_model_n_ctx_train(ptr);
         cached_n_params    = llama_model_n_params(ptr);
         cached_size        = llama_model_size(ptr);
@@ -369,15 +485,20 @@ struct LlamaModelW {
 };
 
 // =============================================================================
-// LlamaBatch — owns llama_batch (allocated by llama_batch_init).
+// LlamaBatch — owns its token arrays; LlamaContext copies them into a
+// llama_batch_ext for llama_process (llama_batch / llama_decode are deprecated).
 // =============================================================================
 
 struct LlamaBatchW {
-    llama_batch p{};
+    std::vector<llama_token> token;
+    std::vector<llama_pos> pos;
+    std::vector<int32_t> n_seq_id;
+    std::vector<llama_seq_id> seq_id;  // n_seq_max slots per entry, row-major
+    std::vector<int8_t> logits;
+    int count = 0;  // entries in use
     int n_tokens_capacity = 0;
     int embd = 0;
     int n_seq_max = 1;
-    bool owner = true;
     bool closed = false;
 
     LlamaBatchW(int n_tokens_, int embd_, int n_seq_max_)
@@ -388,14 +509,37 @@ struct LlamaBatchW {
         // The embedding mode had no token array and no way to fill its embedding array.
         if (embd_ != 0)
             throw std::invalid_argument("LlamaBatch holds tokens only (embd=0); use LlamaBatchExt.add_embd for embeddings");
-        p = llama_batch_init(n_tokens_, embd_, n_seq_max_);
+        token.resize(n_tokens_);
+        pos.resize(n_tokens_);
+        n_seq_id.resize(n_tokens_);
+        seq_id.resize((size_t) n_tokens_ * n_seq_max_);
+        logits.resize(n_tokens_);
     }
     // Writes and decodes after close() would use freed arrays.
     void check_open() const {
         if (closed) throw std::runtime_error("LlamaBatch is closed");
     }
-    LlamaBatchW() = default;  // for from_instance fallback paths
-    ~LlamaBatchW() { if (owner) llama_batch_free(p); }
+    void release() {
+        token = {}; pos = {}; n_seq_id = {}; seq_id = {}; logits = {};
+        count = 0;
+        closed = true;
+    }
+    // Copy the entries into ext. Returns 0, or -1 full, -2 bad token, -3 bad seq_id, -4 no seq_id.
+    int32_t fill_ext(llama_batch_ext* ext) const {
+        llama_batch_ext_clear(ext);
+        for (int i = 0; i < count; ++i) {
+            if (n_seq_id[i] < 1) return -4;
+            const llama_seq_id* sids = &seq_id[(size_t) i * n_seq_max];
+            int32_t idx = llama_batch_ext_add_token(ext, sids[0], token[i]);
+            if (idx < 0) return idx;
+            // add_seq must precede the set_* calls
+            for (int j = 1; j < n_seq_id[i]; ++j)
+                if (!llama_batch_ext_add_seq(ext, idx, sids[j])) return -3;
+            llama_batch_ext_set_pos(ext, idx, &pos[i]);
+            llama_batch_ext_set_output_logits(ext, idx, logits[i] != 0);
+        }
+        return 0;
+    }
     inferna::Busy busy;
     static constexpr const char* kBusyMsg =
         "LlamaBatch is in use by another call (another thread, or a callback re-entering it)";
@@ -403,7 +547,7 @@ struct LlamaBatchW {
     LlamaBatchW& operator=(const LlamaBatchW&) = delete;
 };
 
-// llama_encode / llama_decode GGML_ASSERT these limits, which aborts the process.
+// llama_process GGML_ASSERTs these limits, which aborts the process.
 static void check_n_tokens(llama_context* ctx, int n, bool encoder) {
     const uint32_t n_batch = llama_n_batch(ctx);
     const uint32_t n_ubatch = llama_n_ubatch(ctx);
@@ -529,6 +673,8 @@ struct LlamaContextW {
     // 0: opt_init not called, 1: ready, 2: failed part-way (unusable)
     int opt_status = 0;
     OptState opt;
+    // Reused by decode()/encode() for LlamaBatch input; freed before ptr.
+    llama_batch_ext* batch_ext = nullptr;
 
     // Throw a normal Python exception if the context has been closed,
     // instead of letting llama.cpp dereference a null pointer.
@@ -827,6 +973,8 @@ static bool param_filter_cb(const ggml_tensor* t, void* ud) {
 }
 
 void LlamaContextW::free_ctx() {
+    llama_batch_ext_free(batch_ext);
+    batch_ext = nullptr;
     if (ptr && owner) {
         llama_free(ptr);
         ptr = nullptr;
@@ -835,6 +983,25 @@ void LlamaContextW::free_ctx() {
             nb::cast<LlamaSamplerW&>(item.second).attached = false;
         backend_samplers.clear();
     }
+}
+
+// Copy batch into the context's reused llama_batch_ext and run llama_process.
+static int process_batch(LlamaContextW& s, const LlamaBatchW& batch, llama_process_type type) {
+    if (!s.batch_ext) {
+        s.batch_ext = llama_batch_ext_init(s.ptr);
+        if (!s.batch_ext) throw std::bad_alloc();
+    }
+    switch (batch.fill_ext(s.batch_ext)) {
+        case 0: break;
+        case -1: throw std::invalid_argument("batch of " + std::to_string(batch.count) + " tokens exceeds the context's n_batch");
+        case -2: throw std::invalid_argument("batch holds an invalid token id");
+        case -3: throw std::invalid_argument("batch holds a seq_id outside [0, " + std::to_string(llama_n_seq_max(s.ptr)) + ")");
+        default: throw std::invalid_argument("batch holds a token with no seq_id");
+    }
+    llama_context* ctx = s.ptr;
+    llama_batch_ext* ext = s.batch_ext;
+    nb::gil_scoped_release rel;
+    return llama_process(ctx, type, ext);
 }
 
 // Tensor initialiser for llama_model_init_from_user. The callback runs with
@@ -1254,34 +1421,38 @@ void inferna::init_llama(nb::module_& m) {
                     s.p.progress_callback_user_data = cb.ptr();
                 }
             }, nb::arg("cb").none())
-        // kv_overrides: list[LlamaModelKvOverride]. We own a vector backing the
-        // C pointer, appending the empty-key terminator the loader expects.
         .def_prop_rw("kv_overrides",
-            [](LlamaModelParamsW& s) {
-                nb::list out;
-                for (auto& o : s.kv_overrides_owned) {
-                    if (o.key[0] == 0) break;  // skip the terminator
-                    auto* w = new LlamaModelKvOverrideW();
-                    w->p = o;
-                    out.append(nb::cast(w, nb::rv_policy::take_ownership));
-                }
-                return out;
+            [](LlamaModelParamsW& s) -> nb::object {
+                if (s.kv_overrides.values.is_none()) return nb::none();
+                return nb::steal(PyDict_Copy(s.kv_overrides.values.ptr()));
             },
-            [](LlamaModelParamsW& s, nb::iterable v) {
-                s.kv_overrides_owned.clear();
-                for (nb::handle item : v) {
-                    auto& w = nb::cast<LlamaModelKvOverrideW&>(item);
-                    if (w.p.key[0] == 0)
-                        throw std::invalid_argument("kv_override key must not be empty");
-                    s.kv_overrides_owned.push_back(w.p);
+            [](LlamaModelParamsW& s, nb::object v) {
+                // deprecated list[LlamaModelKvOverride] form; an empty list cleared the overrides
+                if (nb::isinstance<nb::list>(v) || nb::isinstance<nb::tuple>(v)) {
+                    if (PyErr_WarnEx(PyExc_DeprecationWarning,
+                            "kv_overrides as a list of LlamaModelKvOverride is deprecated; "
+                            "pass a dict of key to bool, int, float or str", 1) < 0)
+                        throw nb::python_error();
+                    nb::dict d;
+                    for (nb::handle item : v) {
+                        const llama_model_kv_override& o = nb::cast<LlamaModelKvOverrideW&>(item).p;
+                        if (o.key[0] == 0) throw std::invalid_argument("kv_override key must not be empty");
+                        nb::str key(o.key);
+                        switch (o.tag) {
+                            case LLAMA_KV_OVERRIDE_TYPE_BOOL:  d[key] = nb::bool_(o.val_bool); break;
+                            case LLAMA_KV_OVERRIDE_TYPE_INT:   d[key] = nb::int_(o.val_i64); break;
+                            case LLAMA_KV_OVERRIDE_TYPE_FLOAT: d[key] = nb::float_(o.val_f64); break;
+                            case LLAMA_KV_OVERRIDE_TYPE_STR:   d[key] = nb::str(o.val_str); break;
+                            default: throw std::invalid_argument("unknown kv_override tag " + std::to_string((int) o.tag));
+                        }
+                    }
+                    v = nb::len(d) ? nb::object(d) : nb::none();
                 }
-                if (s.kv_overrides_owned.empty()) {
-                    s.p.kv_overrides = nullptr;
-                } else {
-                    s.kv_overrides_owned.push_back(llama_model_kv_override{});  // key[0]==0
-                    s.p.kv_overrides = s.kv_overrides_owned.data();
-                }
-            })
+                s.p.kv_overrides = s.kv_overrides.assign(v);
+            }, nb::arg("value").none(),
+            "Model metadata overrides applied at load: dict of key to bool, int, float or str, or None. "
+            "Keys and string values are limited to 127 bytes. A list of LlamaModelKvOverride is "
+            "accepted but deprecated.")
         // tensor_buft_overrides: list[LlamaModelTensorBuftOverride], terminated
         // by a {nullptr, nullptr} entry. Patterns are copied into owned storage.
         .def_prop_rw("tensor_buft_overrides",
@@ -1395,36 +1566,65 @@ void inferna::init_llama(nb::module_& m) {
         PARAM_VAL(LlamaModelQuantizeParamsW, bool, keep_split, "keep_split")
         PARAM_VAL(LlamaModelQuantizeParamsW, bool, dry_run,    "dry_run")
         PARAM_VAL(LlamaModelQuantizeParamsW, size_t, max_buf_size, "max_buf_size")
-        // imatrix: importance-matrix data as {tensor_name: [float, ...]}. Backed
-        // by owned storage and a name==nullptr terminated array, as the
-        // quantizer expects. Improves low-bit (IQ*/Q*_K) quantization quality.
+        PARAM_VAL(LlamaModelQuantizeParamsW, float, target_bpw, "target_bpw")
+        PARAM_VAL(LlamaModelQuantizeParamsW, int64_t, target_size, "target_size")
         .def_prop_rw("imatrix",
-            [](LlamaModelQuantizeParamsW& s) {
-                nb::dict out;
-                for (size_t i = 0; i < s.imatrix_names_owned.size(); ++i)
-                    out[s.imatrix_names_owned[i].c_str()] = nb::cast(s.imatrix_data_owned[i]);
-                return out;
+            [](LlamaModelQuantizeParamsW& s) { return s.imatrix.get(); },
+            [](LlamaModelQuantizeParamsW& s, nb::object v) { s.p.imatrix = s.imatrix.assign(v, "imatrix"); },
+            nb::arg("value").none(),
+            "Importance matrix: dict of tensor name to its per-column values, or None. Required by "
+            "target_bpw and target_size. The values are copied; upstream rejects non-finite ones. "
+            "load_imatrix() fills it from llama-imatrix output.")
+        .def_prop_rw("activations",
+            [](LlamaModelQuantizeParamsW& s) { return s.activations.get(); },
+            [](LlamaModelQuantizeParamsW& s, nb::object v) { s.p.activations = s.activations.assign(v, "activations"); },
+            nb::arg("value").none(),
+            "Mean activations per tensor (dict of name to floats), or None; used by the target-bpw search.")
+        .def_prop_rw("statistics",
+            [](LlamaModelQuantizeParamsW& s) { return s.statistics.get(); },
+            [](LlamaModelQuantizeParamsW& s, nb::object v) { s.p.statistics = s.statistics.assign(v, "statistics"); },
+            nb::arg("value").none(),
+            "Per-tensor statistics (dict of name to floats, laid out by stats_schema), or None.")
+        .def_prop_rw("stats_schema",
+            [](LlamaModelQuantizeParamsW& s) -> nb::object {
+                if (!s.schema_set) return nb::none();
+                return nb::cast(s.schema);
             },
             [](LlamaModelQuantizeParamsW& s, nb::object v) {
-                s.imatrix_names_owned.clear();
-                s.imatrix_data_owned.clear();
-                s.imatrix_owned.clear();
-                if (v.is_none()) { s.p.imatrix = nullptr; return; }
-                for (nb::handle it : v.attr("items")()) {
-                    nb::tuple kv = nb::cast<nb::tuple>(nb::borrow(it));
-                    s.imatrix_names_owned.push_back(nb::cast<std::string>(kv[0]));
-                    s.imatrix_data_owned.push_back(nb::cast<std::vector<float>>(kv[1]));
-                }
-                if (s.imatrix_names_owned.empty()) { s.p.imatrix = nullptr; return; }
-                s.imatrix_owned.reserve(s.imatrix_names_owned.size() + 1);
-                for (size_t i = 0; i < s.imatrix_names_owned.size(); ++i)
-                    s.imatrix_owned.push_back(llama_model_imatrix_data{
-                        s.imatrix_names_owned[i].c_str(),
-                        s.imatrix_data_owned[i].data(),
-                        s.imatrix_data_owned[i].size() });
-                s.imatrix_owned.push_back(llama_model_imatrix_data{nullptr, nullptr, 0});
-                s.p.imatrix = s.imatrix_owned.data();
-            }, nb::arg("imatrix").none());
+                s.schema.clear();
+                s.schema_ptrs.clear();
+                s.schema_set = !v.is_none();
+                if (!s.schema_set) { s.p.stats_schema = nullptr; return; }
+                for (nb::handle h : v) s.schema.push_back(nb::cast<std::string>(nb::str(h)));
+                for (auto& n : s.schema) s.schema_ptrs.push_back(n.c_str());
+                s.schema_ptrs.push_back(nullptr);
+                s.p.stats_schema = s.schema_ptrs.data();
+            }, nb::arg("value").none(), "Names of the columns of each statistics entry, or None.")
+        .def_prop_rw("kv_overrides",
+            [](LlamaModelQuantizeParamsW& s) -> nb::object {
+                if (s.kv_overrides.values.is_none()) return nb::none();
+                return nb::steal(PyDict_Copy(s.kv_overrides.values.ptr()));
+            },
+            [](LlamaModelQuantizeParamsW& s, nb::object v) { s.p.kv_overrides = s.kv_overrides.assign(v); },
+            nb::arg("value").none(),
+            "Metadata written to the output: dict of key to bool, int, float or str, or None. "
+            "Keys and string values are limited to 127 bytes. Upstream writes ints as uint32.")
+        .def_prop_rw("abort_callback",
+            [](LlamaModelQuantizeParamsW& s) { return s.abort_callback; },
+            [](LlamaModelQuantizeParamsW& s, nb::object v) {
+                if (!v.is_none() && !PyCallable_Check(v.ptr()))
+                    throw nb::type_error(("abort_callback must be callable or None, got " +
+                                          nb::cast<std::string>(nb::type_name(v.type()))).c_str());
+                s.abort_callback = v;
+            }, nb::arg("value").none(),
+            "Callable polled before each tensor; returning True stops llama_model_quantize, which then "
+            "raises InterruptedError. None disables it.")
+        .def("load_imatrix", [](nb::object self, nb::object path) {
+            return nb::module_::import_("inferna.llama.imatrix").attr("_load_into_params")(self, path);
+        }, "path"_a,
+           "Load llama-imatrix output (GGUF or legacy) into imatrix, activations, statistics and "
+           "stats_schema, and record the file's quantize.imatrix.* keys in kv_overrides, as "
+           "llama-quantize does. Returns the inferna.llama.imatrix.Imatrix.");
 
     // -------------------------------------------------------------------------
     // LlamaSamplerChainParams
@@ -1796,6 +1996,8 @@ void inferna::init_llama(nb::module_& m) {
         .def_prop_ro("n_cls_out",   [](LlamaModelW& s){ return llama_model_n_cls_out(s.ptr); })
         .def_prop_ro("n_layer",     [](LlamaModelW& s){ return s.cached_n_layer; })
         .def_prop_ro("n_layer_nextn", [](LlamaModelW& s){ return s.cached_n_layer_nextn; })
+        .def_prop_ro("dflash_variant", [](LlamaModelW& s){ return (int) llama_model_dflash_variant(s.ptr); },
+            "DFlash head of a draft model (LLAMA_DFLASH_VARIANT_*); LLAMA_DFLASH_VARIANT_NONE otherwise.")
         .def_prop_ro("n_head",      [](LlamaModelW& s){ return s.cached_n_head; })
         .def_prop_ro("n_head_kv",   [](LlamaModelW& s){ return s.cached_n_head_kv; })
         .def_prop_ro("n_params",    [](LlamaModelW& s){ return s.cached_n_params; })
@@ -1871,6 +2073,17 @@ void inferna::init_llama(nb::module_& m) {
             return std::string(buf.data(), rc);
         })
         .def("meta_count", [](LlamaModelW& s){ return llama_model_meta_count(s.ptr); })
+        .def("meta_arr_str", [](LlamaModelW& s, const std::string& key) -> inferna::OptTyped<std::vector<std::string>> {
+            int32_t n = llama_model_meta_arr_n(s.ptr, key.c_str());
+            if (n < 0) return nb::none();
+            std::vector<std::string> out;
+            for (int32_t i = 0; i < n; ++i) {
+                const char* v = llama_model_meta_arr_str(s.ptr, key.c_str(), i);
+                out.emplace_back(v ? v : "");
+            }
+            return nb::cast(out);
+        }, "key"_a, "String-array metadata ``key`` as a list, or None if the model has no such array. "
+                    "Upstream supports only ``tokenizer.tts_dicts`` and ``tokenizer.tts_dict.*``.")
         .def("meta_key_by_index", [](LlamaModelW& s, int index){
             std::vector<char> buf(512);
             int rc = llama_model_meta_key_by_index(s.ptr, index, buf.data(), (int) buf.size());
@@ -1962,16 +2175,17 @@ void inferna::init_llama(nb::module_& m) {
     // LlamaBatch
     // -------------------------------------------------------------------------
     nb::class_<LlamaBatchW>(m, "LlamaBatch",
-        "A pre-allocated batch of tokens (or embeddings) staged for encode/decode. "
-        "Capacity is fixed at construction; use add() / set_batch() / add_sequence() "
-        "to fill, then pass to LlamaContext.decode().")
+        "A pre-allocated batch of tokens staged for encode/decode. Each entry has a token id, "
+        "a position, up to n_seq_max sequence ids and an output flag. Capacity is fixed at "
+        "construction; use add() / set_batch() / add_sequence() to fill, then pass to "
+        "LlamaContext.decode(), which copies it into a llama_batch_ext.")
         .def("__init__",
              [](LlamaBatchW* self, int n_tokens, int embd, int n_seq_max, bool /*verbose*/) {
                  new (self) LlamaBatchW(n_tokens, embd, n_seq_max);
              },
              nb::kw_only(),
              "n_tokens"_a, "embd"_a = 0, "n_seq_max"_a, "verbose"_a = true)
-        .def_prop_ro("n_tokens", [](LlamaBatchW& s){ inferna::BusyScope busy(s.busy, LlamaBatchW::kBusyMsg); return s.p.n_tokens; })
+        .def_prop_ro("n_tokens", [](LlamaBatchW& s){ inferna::BusyScope busy(s.busy, LlamaBatchW::kBusyMsg); return s.count; })
         // Expose the construction-time capacity under both names. `_n_tokens`
         // is the canonical key the BatchMemoryPool keys on.
         .def_ro("_n_tokens", &LlamaBatchW::n_tokens_capacity)
@@ -1979,33 +2193,29 @@ void inferna::init_llama(nb::module_& m) {
         .def_ro("embd", &LlamaBatchW::embd)
         .def_ro("n_seq_max", &LlamaBatchW::n_seq_max)
         .def_ro("_closed", &LlamaBatchW::closed)
-        .def_ro("owner", &LlamaBatchW::owner)
         .def("close", [](LlamaBatchW& s){
             inferna::BusyScope busy(s.busy, LlamaBatchW::kBusyMsg);
-            if (s.owner) llama_batch_free(s.p);
-            s.owner = false;
-            s.closed = true;
-            s.p = llama_batch{};
-        })
-        .def("reset", [](LlamaBatchW& s){ inferna::BusyScope busy(s.busy, LlamaBatchW::kBusyMsg); s.check_open(); s.p.n_tokens = 0; })
-        .def("clear", [](LlamaBatchW& s){ inferna::BusyScope busy(s.busy, LlamaBatchW::kBusyMsg); s.check_open(); s.p.n_tokens = 0; })
+            s.release();
+        }, "Release the arrays now. Idempotent.")
+        .def("reset", [](LlamaBatchW& s){ inferna::BusyScope busy(s.busy, LlamaBatchW::kBusyMsg); s.check_open(); s.count = 0; })
+        .def("clear", [](LlamaBatchW& s){ inferna::BusyScope busy(s.busy, LlamaBatchW::kBusyMsg); s.check_open(); s.count = 0; })
         .def("add", [](LlamaBatchW& s, int id, int pos, std::vector<int> seq_ids, bool logits){
             inferna::BusyScope busy(s.busy, LlamaBatchW::kBusyMsg);
             s.check_open();
-            int n = s.p.n_tokens;
+            int n = s.count;
             if (n >= s.n_tokens_capacity)
                 throw std::out_of_range("Batch is full (capacity=" + std::to_string(s.n_tokens_capacity) + ")");
             if ((int) seq_ids.size() > s.n_seq_max)
                 throw std::invalid_argument(
                     "seq_ids length (" + std::to_string(seq_ids.size()) +
                     ") exceeds n_seq_max (" + std::to_string(s.n_seq_max) + ")");
-            s.p.token[n] = id;
-            s.p.pos[n]   = pos;
-            s.p.n_seq_id[n] = (int32_t) seq_ids.size();
+            s.token[n] = id;
+            s.pos[n]   = pos;
+            s.n_seq_id[n] = (int32_t) seq_ids.size();
             for (size_t i = 0; i < seq_ids.size(); ++i)
-                s.p.seq_id[n][i] = (llama_seq_id) seq_ids[i];
-            s.p.logits[n] = logits;
-            s.p.n_tokens += 1;
+                s.seq_id[(size_t) n * s.n_seq_max + i] = (llama_seq_id) seq_ids[i];
+            s.logits[n] = logits;
+            s.count += 1;
         }, "id"_a, "pos"_a, "seq_ids"_a, "logits"_a)
         .def("set_batch", [](LlamaBatchW& s, std::vector<int> batch, int n_past, bool logits_all){
             inferna::BusyScope busy(s.busy, LlamaBatchW::kBusyMsg);
@@ -2015,43 +2225,39 @@ void inferna::init_llama(nb::module_& m) {
                 throw std::out_of_range(
                     "batch length (" + std::to_string(n) +
                     ") exceeds capacity (" + std::to_string(s.n_tokens_capacity) + ")");
-            if (s.n_seq_max < 1)
-                throw std::invalid_argument("set_batch requires n_seq_max >= 1");
-            s.p.n_tokens = n;
+            s.count = n;
             for (int i = 0; i < n; ++i) {
-                s.p.pos[i] = n_past + i;
-                s.p.seq_id[i][0] = 0;
-                s.p.n_seq_id[i] = 1;
-                s.p.logits[i] = logits_all;
-                s.p.token[i] = batch[i];
+                s.pos[i] = n_past + i;
+                s.seq_id[(size_t) i * s.n_seq_max] = 0;
+                s.n_seq_id[i] = 1;
+                s.logits[i] = logits_all;
+                s.token[i] = batch[i];
             }
-            if (n > 0) s.p.logits[n - 1] = true;
+            if (n > 0) s.logits[n - 1] = true;
         })
         .def("add_sequence", [](LlamaBatchW& s, std::vector<int> batch, int seq_id, bool logits_all){
             inferna::BusyScope busy(s.busy, LlamaBatchW::kBusyMsg);
             s.check_open();
             int n = (int) batch.size();
-            int n0 = s.p.n_tokens;
+            int n0 = s.count;
             if (n0 + n > s.n_tokens_capacity)
                 throw std::out_of_range(
                     "add_sequence would exceed capacity (n_tokens=" + std::to_string(n0) +
                     " + " + std::to_string(n) + " > " + std::to_string(s.n_tokens_capacity) + ")");
-            if (s.n_seq_max < 1)
-                throw std::invalid_argument("add_sequence requires n_seq_max >= 1");
-            s.p.n_tokens += n;
+            s.count += n;
             for (int i = 0; i < n; ++i) {
                 int j = n0 + i;
-                s.p.pos[j] = i;
-                s.p.seq_id[j][0] = seq_id;
-                s.p.n_seq_id[j] = 1;
-                s.p.logits[j] = logits_all;
-                s.p.token[j] = batch[i];
+                s.pos[j] = i;
+                s.seq_id[(size_t) j * s.n_seq_max] = seq_id;
+                s.n_seq_id[j] = 1;
+                s.logits[j] = logits_all;
+                s.token[j] = batch[i];
             }
-            if (n > 0) s.p.logits[n0 + n - 1] = true;
+            if (n > 0) s.logits[n0 + n - 1] = true;
         })
         .def("set_last_logits_to_true", [](LlamaBatchW& s){
             inferna::BusyScope busy(s.busy, LlamaBatchW::kBusyMsg);
-            if (s.p.n_tokens > 0) s.p.logits[s.p.n_tokens - 1] = true;
+            if (s.count > 0) s.logits[s.count - 1] = true;
         });
 
     // -------------------------------------------------------------------------
@@ -2213,41 +2419,31 @@ void inferna::init_llama(nb::module_& m) {
             inferna::Use use(s);
             inferna::BusyScope batch_busy(batch.busy, LlamaBatchW::kBusyMsg);
             batch.check_open();
-            check_n_tokens(s.ptr, batch.p.n_tokens, true);
-            llama_context* ctx = s.ptr;
-            llama_batch b = batch.p;
-            int rc;
-            {
-                nb::gil_scoped_release rel;
-                rc = llama_encode(ctx, b);
-            }
+            check_n_tokens(s.ptr, batch.count, true);
+            int rc = process_batch(s, batch, LLAMA_PROCESS_TYPE_ENCODE);
             // A positive code is a failure too: 2 means the compute was aborted,
             // and the output buffer then holds whatever it held before.
             if (rc == 2) {
-                PyErr_SetString(PyExc_InterruptedError, "llama_encode aborted by abort_callback");
+                PyErr_SetString(PyExc_InterruptedError, "encode aborted by abort_callback");
                 throw nb::python_error();
             }
-            if (rc != 0) throw std::runtime_error("llama_encode failed with code " + std::to_string(rc));
-        })
+            if (rc != 0) throw std::runtime_error("encode failed with code " + std::to_string(rc));
+        }, "batch"_a, "Run the encoder on a LlamaBatch. Raises ValueError for a batch larger than n_ubatch, "
+           "or one with an invalid token id or seq_id.")
         .def("decode", [](LlamaContextW& s, LlamaBatchW& batch){
             inferna::Use use(s);
             inferna::BusyScope batch_busy(batch.busy, LlamaBatchW::kBusyMsg);
             batch.check_open();
-            check_n_tokens(s.ptr, batch.p.n_tokens, false);
-            llama_context* ctx = s.ptr;
-            llama_batch b = batch.p;
-            int rc;
-            {
-                nb::gil_scoped_release rel;
-                rc = llama_decode(ctx, b);
-            }
-            s.n_tokens = batch.p.n_tokens;
+            check_n_tokens(s.ptr, batch.count, false);
+            int rc = process_batch(s, batch, LLAMA_PROCESS_TYPE_DECODE);
+            s.n_tokens = batch.count;
             if (rc == 1) throw std::invalid_argument(
                 "could not find a KV slot for the batch (try reducing the size "
                 "of the batch or increase the context)");
-            if (rc < 0) throw std::runtime_error("llama_decode failed");
+            if (rc < 0) throw std::runtime_error("decode failed with code " + std::to_string(rc));
             return rc;
-        })
+        }, "batch"_a, "Decode a LlamaBatch through llama_process. Raises ValueError, before decoding, for a "
+           "batch larger than n_batch, an invalid token id, or a seq_id outside [0, n_seq_max).")
         .def("set_n_threads", [](LlamaContextW& s, int n, int nb){
             inferna::Use use(s);
             llama_set_n_threads(s.ptr, n, nb);
@@ -3208,10 +3404,22 @@ void inferna::init_llama(nb::module_& m) {
     m.def("llama_model_quantize",
         [](const std::string& fname_inp, const std::string& fname_out,
            LlamaModelQuantizeParamsW& params) {
+            llama_model_quantize_params c = params.p;
+            QuantizeAbort abort{params.abort_callback};
+            if (!abort.fn.is_none()) {
+                c.abort_callback = _quantize_abort_cb;
+                c.abort_callback_data = &abort;
+            }
             uint32_t rc;
             {
                 nb::gil_scoped_release release;  // quantization is long and pure-native
-                rc = llama_model_quantize(fname_inp.c_str(), fname_out.c_str(), &params.p);
+                rc = llama_model_quantize(fname_inp.c_str(), fname_out.c_str(), &c);
+            }
+            if (abort.error) throw std::move(*abort.error);
+            if (abort.aborted) {
+                PyErr_SetString(PyExc_InterruptedError,
+                    ("llama_model_quantize aborted by abort_callback (output='" + fname_out + "')").c_str());
+                throw nb::python_error();
             }
             if (rc != 0)
                 throw std::runtime_error(
@@ -3222,19 +3430,17 @@ void inferna::init_llama(nb::module_& m) {
         "LlamaModelQuantizeParams. Raises RuntimeError on failure.");
 
     m.def("llama_batch_get_one", [](std::vector<int> tokens, int n_past){
-        // Build a batch with n_tokens tokens, fill pos / seq_id / logits,
-        // with only the last token's logits enabled.
         int n = (int) tokens.size();
         auto* w = new LlamaBatchW(n, 0, 1);
-        w->p.n_tokens = n;
+        w->count = n;
         for (int i = 0; i < n; ++i) {
-            w->p.pos[i]      = n_past + i;
-            w->p.seq_id[i][0] = 0;
-            w->p.n_seq_id[i] = 1;
-            w->p.logits[i]   = false;
-            w->p.token[i]    = tokens[i];
+            w->pos[i]      = n_past + i;
+            w->seq_id[i]   = 0;
+            w->n_seq_id[i] = 1;
+            w->logits[i]   = false;
+            w->token[i]    = tokens[i];
         }
-        if (n > 0) w->p.logits[n - 1] = true;
+        if (n > 0) w->logits[n - 1] = true;
         return inferna::own(w);
     }, "tokens"_a, "n_past"_a = 0,
        "Build a single-sequence LlamaBatch from a token list, with positions "

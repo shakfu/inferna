@@ -111,10 +111,13 @@ class LlamaModelParams:
     def progress_callback(self, cb: object | None) -> None: ...
 
     @property
-    def kv_overrides(self) -> list: ...
+    def kv_overrides(self) -> object:
+        """
+        Model metadata overrides applied at load: dict of key to bool, int, float or str, or None. Keys and string values are limited to 127 bytes. A list of LlamaModelKvOverride is accepted but deprecated.
+        """
 
     @kv_overrides.setter
-    def kv_overrides(self, arg: Iterable, /) -> None: ...
+    def kv_overrides(self, value: object | None) -> None: ...
 
     @property
     def tensor_buft_overrides(self) -> list: ...
@@ -389,10 +392,73 @@ class LlamaModelQuantizeParams:
     def max_buf_size(self, arg: int, /) -> None: ...
 
     @property
-    def imatrix(self) -> dict: ...
+    def target_bpw(self) -> float: ...
+
+    @target_bpw.setter
+    def target_bpw(self, arg: float, /) -> None: ...
+
+    @property
+    def target_size(self) -> int: ...
+
+    @target_size.setter
+    def target_size(self, arg: int, /) -> None: ...
+
+    @property
+    def imatrix(self) -> object:
+        """
+        Importance matrix: dict of tensor name to its per-column values, or None. Required by target_bpw and target_size. The values are copied; upstream rejects non-finite ones. load_imatrix() fills it from llama-imatrix output.
+        """
 
     @imatrix.setter
-    def imatrix(self, imatrix: object | None) -> None: ...
+    def imatrix(self, value: object | None) -> None: ...
+
+    @property
+    def activations(self) -> object:
+        """
+        Mean activations per tensor (dict of name to floats), or None; used by the target-bpw search.
+        """
+
+    @activations.setter
+    def activations(self, value: object | None) -> None: ...
+
+    @property
+    def statistics(self) -> object:
+        """
+        Per-tensor statistics (dict of name to floats, laid out by stats_schema), or None.
+        """
+
+    @statistics.setter
+    def statistics(self, value: object | None) -> None: ...
+
+    @property
+    def stats_schema(self) -> object:
+        """Names of the columns of each statistics entry, or None."""
+
+    @stats_schema.setter
+    def stats_schema(self, value: object | None) -> None: ...
+
+    @property
+    def kv_overrides(self) -> object:
+        """
+        Metadata written to the output: dict of key to bool, int, float or str, or None. Keys and string values are limited to 127 bytes. Upstream writes ints as uint32.
+        """
+
+    @kv_overrides.setter
+    def kv_overrides(self, value: object | None) -> None: ...
+
+    @property
+    def abort_callback(self) -> object:
+        """
+        Callable polled before each tensor; returning True stops llama_model_quantize, which then raises InterruptedError. None disables it.
+        """
+
+    @abort_callback.setter
+    def abort_callback(self, value: object | None) -> None: ...
+
+    def load_imatrix(self, path: object) -> object:
+        """
+        Load llama-imatrix output (GGUF or legacy) into imatrix, activations, statistics and stats_schema, and record the file's quantize.imatrix.* keys in kv_overrides, as llama-quantize does. Returns the inferna.llama.imatrix.Imatrix.
+        """
 
 class LlamaSamplerChainParams:
     """Parameters for a LlamaSampler chain (currently: no_perf timing flag)."""
@@ -686,6 +752,12 @@ class LlamaModel:
     def n_layer_nextn(self) -> int: ...
 
     @property
+    def dflash_variant(self) -> int:
+        """
+        DFlash head of a draft model (LLAMA_DFLASH_VARIANT_*); LLAMA_DFLASH_VARIANT_NONE otherwise.
+        """
+
+    @property
     def n_head(self) -> int: ...
 
     @property
@@ -718,6 +790,11 @@ class LlamaModel:
     def meta_val_str(self, arg: str, /) -> str: ...
 
     def meta_count(self) -> int: ...
+
+    def meta_arr_str(self, key: str) -> list[str] | None:
+        """
+        String-array metadata ``key`` as a list, or None if the model has no such array. Upstream supports only ``tokenizer.tts_dicts`` and ``tokenizer.tts_dict.*``.
+        """
 
     def meta_key_by_index(self, arg: int, /) -> str: ...
 
@@ -754,7 +831,7 @@ class LlamaModel:
 
 class LlamaBatch:
     """
-    A pre-allocated batch of tokens (or embeddings) staged for encode/decode. Capacity is fixed at construction; use add() / set_batch() / add_sequence() to fill, then pass to LlamaContext.decode().
+    A pre-allocated batch of tokens staged for encode/decode. Each entry has a token id, a position, up to n_seq_max sequence ids and an output flag. Capacity is fixed at construction; use add() / set_batch() / add_sequence() to fill, then pass to LlamaContext.decode(), which copies it into a llama_batch_ext.
     """
 
     def __init__(self, *, n_tokens: int, embd: int = 0, n_seq_max: int, verbose: bool = True) -> None: ...
@@ -777,10 +854,8 @@ class LlamaBatch:
     @property
     def _closed(self) -> bool: ...
 
-    @property
-    def owner(self) -> bool: ...
-
-    def close(self) -> None: ...
+    def close(self) -> None:
+        """Release the arrays now. Idempotent."""
 
     def reset(self) -> None: ...
 
@@ -888,9 +963,15 @@ class LlamaContext:
     @property
     def pooling_type(self) -> int: ...
 
-    def encode(self, arg: LlamaBatch, /) -> None: ...
+    def encode(self, batch: LlamaBatch) -> None:
+        """
+        Run the encoder on a LlamaBatch. Raises ValueError for a batch larger than n_ubatch, or one with an invalid token id or seq_id.
+        """
 
-    def decode(self, arg: LlamaBatch, /) -> int: ...
+    def decode(self, batch: LlamaBatch) -> int:
+        """
+        Decode a LlamaBatch through llama_process. Raises ValueError, before decoding, for a batch larger than n_batch, an invalid token id, or a seq_id outside [0, n_seq_max).
+        """
 
     def set_n_threads(self, arg0: int, arg1: int, /) -> None: ...
 
@@ -1490,6 +1571,33 @@ class MtmdGenAudioType(enum.Enum):
 
     DRAMA3 = 6
 
+    ZONOS3 = 7
+
+    YUE2 = 8
+
+    MINIMAX_MUSIC3 = 9
+
+    FISH_S2 = 10
+
+    MOSHI = 11
+
+    KOKORO = 12
+
+    TINY_VOCA = 13
+
+    VOXCPM2 = 14
+
+class MtmdMediaType(enum.Enum):
+    """Media kind reported by get_media_meta()."""
+
+    UNKNOWN = 0
+
+    IMAGE = 1
+
+    AUDIO = 2
+
+    VIDEO = 3
+
 class MtmdGenAudioOutMode(enum.Enum):
     """
     What a response that continues a sequence (set_input n_past > 0) outputs.
@@ -1602,6 +1710,11 @@ class MtmdBitmap:
     @id.setter
     def id(self, arg: str, /) -> None: ...
 
+    def set_transcript(self, text: str | None) -> None:
+        """
+        Set the transcript of an audio bitmap; None clears it. Some TTS models use it to clone a speaker reference more closely. Upstream has no getter.
+        """
+
 class MtmdInputChunk:
     """
     Single chunk produced by MtmdContext.tokenize: text, image, or audio segment with token/position counts. Non-owning view tied to its parent MtmdInputChunks.
@@ -1676,7 +1789,7 @@ class MtmdContext:
     @property
     def capabilities(self) -> dict:
         """
-        Model/mmproj capabilities as a dict of bools. ``video`` is also False when the build lacks MTMD_VIDEO; ``audio_gen_spk_ref`` means voice cloning from a speaker reference.
+        Model/mmproj capabilities as a dict of bools. ``video`` is also False when the build lacks MTMD_VIDEO; ``audio_duplex`` means the model speaks while it listens (e.g. Hibiki); ``audio_gen_spk_ref`` means voice cloning from a speaker reference.
         """
 
     def model_can_chat(self, llama_ctx: object) -> bool:
@@ -1687,7 +1800,12 @@ class MtmdContext:
     @property
     def gen_audio_info(self) -> dict:
         """
-        Audio generation pipeline: ``type`` (MtmdGenAudioType), ``sample_rate``, ``model_variant``, ``n_voices``.
+        Audio generation pipeline: ``type`` (MtmdGenAudioType), ``sample_rate``, ``n_channels`` (gen-audio PCM can be interleaved stereo), ``model_variant``, ``n_voices``.
+        """
+
+    def gen_audio_g2p(self, word: str) -> str | None:
+        """
+        Pronunciation of ``word`` from the mmproj's letter-to-sound model, phonemes separated by spaces. None if the model has no letter-to-sound model or no pronunciation for ``word``.
         """
 
     def gen_audio_voices(self) -> list[str]:
@@ -1809,9 +1927,15 @@ class MtmdAudioGenerator:
 
     def __init__(self, llama_ctx: object, mtmd_ctx: object) -> None: ...
 
-    def set_input(self, prompt: str, speaker: object | None = None, lang: str | None = None, top_k: int = 0, top_p: float = 0.0, temp: float = -1.0, seed: int = 4294967295, wav: bool = True, stream: bool = False, n_past: int = 0, out_mode: MtmdGenAudioOutMode = MtmdGenAudioOutMode.AUTO) -> None:
+    def set_input(self, prompt: str, speaker: object | None = None, lang: str | None = None, top_k: int = 0, top_p: float = 0.0, temp: float = -1.0, seed: int = 4294967295, wav: bool = True, stream: bool = False, n_past: int = 0, out_mode: MtmdGenAudioOutMode = MtmdGenAudioOutMode.AUTO, speaker_text: str | None = None, speed: float | None = None, loudness: float | None = None, cfg_scale: float | None = None, flow_steps: int | None = None) -> None:
         """
-        Start a new utterance; discards any previous state. ``speaker`` is reference audio for voice cloning or a voice bitmap from MtmdContext.gen_audio_voice. top_k/top_p of 0 use the pipeline default; temp < 0 uses the model default and 0 is greedy, if the model supports it; seed 0xFFFFFFFF is random. ``wav`` selects 16-bit WAV over float32 PCM. With ``stream``, each get_output() returns only new audio; call flush() after the last step_gen(). n_past > 0 continues a sequence of that many positions with ``prompt`` as raw text, and out_mode picks what the response outputs (LFM3-Audio only).
+        Start a new utterance; discards any previous state. ``speaker`` is reference audio for voice cloning or a voice bitmap from MtmdContext.gen_audio_voice. top_k/top_p of 0 use the pipeline default; temp < 0 uses the model default and 0 is greedy, if the model supports it; seed 0xFFFFFFFF is random. ``wav`` selects 16-bit WAV over float32 PCM. With ``stream``, each get_output() returns only new audio; call flush() after the last step_gen(). n_past > 0 continues a sequence of that many positions with ``prompt`` as raw text, and out_mode picks what the response outputs (LFM3-Audio only). ``speaker_text`` is the transcript of ``speaker`` (Fish S2, Qwen3-TTS). ``speed`` (> 0), ``loudness`` (LUFS, < 0), ``cfg_scale`` (> 0) and ``flow_steps`` ([1, 1024]) apply only to models that support them; None keeps the model default. Raises ValueError if upstream rejects a delivery setting.
+        """
+
+    @property
+    def max_frames(self) -> int:
+        """
+        Frame limit of the model, for a caller with none of its own; 0 means step_gen() stops by itself.
         """
 
     def step_prompt(self, n_batch: int) -> int:
@@ -1855,6 +1979,11 @@ class MtmdAudioGenerator:
 def get_default_media_marker() -> str:
     """
     The default placeholder string (e.g. '<__media__>') marking media positions in input text.
+    """
+
+def get_media_meta(data: bytes) -> object:
+    """
+    Metadata of an image, audio or video file held in ``data``, without decoding it: ``type`` (MtmdMediaType), ``width``, ``height`` (image, video frame), ``sample_rate`` (audio, source rate), ``duration`` (audio, video; seconds, -1 if unknown) and ``n_frames`` (video; -1 if unknown). None if the format is not recognized. Video and webp need an MTMD_VIDEO build with ffprobe on PATH.
     """
 
 def get_mmproj_caps(mmproj_path: str) -> dict:
@@ -2233,6 +2362,16 @@ LLAMA_ATTENTION_TYPE_NON_CAUSAL: int = 1
 LLAMA_PROCESS_TYPE_ENCODE: int = 0
 
 LLAMA_PROCESS_TYPE_DECODE: int = 1
+
+LLAMA_DFLASH_VARIANT_NONE: int = -1
+
+LLAMA_DFLASH_VARIANT_DFLASH: int = 0
+
+LLAMA_DFLASH_VARIANT_DFLASH2: int = 1
+
+LLAMA_DFLASH_VARIANT_DSPARK: int = 2
+
+LLAMA_DFLASH_VARIANT_LILICORR: int = 3
 
 LLAMA_FLASH_ATTN_TYPE_AUTO: int = -1
 

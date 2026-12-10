@@ -20,6 +20,38 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ---
 
+## [Unreleased]
+
+Ports cyllama's llama.cpp `b12977` (v1.1.1) bump.
+
+### Added
+
+- **Quantization can be cancelled.** `LlamaModelQuantizeParams.abort_callback` takes a callable polled before each tensor; returning True makes `llama_model_quantize` raise `InterruptedError`. An exception in the callback also aborts, and is re-raised.
+
+- **Importance-matrix quantization.** `LlamaModelQuantizeParams.load_imatrix(path)` reads `llama-imatrix` output (GGUF or legacy `.dat`) and sets `imatrix`, `activations`, `statistics` and `stats_schema`; each is also settable as a dict of tensor name to floats. `target_bpw` and `target_size` pick a per-tensor type mix for a bits-per-weight or file-size budget; upstream refuses both without an imatrix. The loader is `inferna.llama.imatrix`, a port of libcommon's `common_imatrix_load` and of `llama-quantize`'s sums-by-counts normalization, which inferna does not link. `load_imatrix` also records the four `quantize.imatrix.*` metadata keys that `llama-quantize` writes. From the same imatrix, `llama_model_quantize` writes a Q4_K_M file byte-identical to `llama-quantize`'s. `make llama-quantize` builds the upstream tools and runs that check.
+
+- **Quantize metadata overrides.** `LlamaModelQuantizeParams.kv_overrides` takes a dict of key to bool, int, float or str, written to the output.
+
+- **Audio generation delivery settings.** `MtmdAudioGenerator.set_input` takes `speaker_text` (transcript of the speaker reference), `speed`, `loudness`, `cfg_scale` and `flow_steps`. A value out of range or unsupported by the model raises `ValueError`. `MtmdAudioGenerator.max_frames` gives the model's frame limit.
+
+- **Media and model metadata.** `get_media_meta(data)` reads the type, size, sample rate and duration of an image, audio or video buffer without decoding it. `MtmdBitmap.set_transcript`, `MtmdContext.gen_audio_g2p`, the `audio_duplex` capability, `LlamaModel.meta_arr_str`, `LlamaModel.dflash_variant` and the `LLAMA_DFLASH_VARIANT_*` constants wrap the matching new upstream symbols.
+
+### Changed
+
+- **`LlamaContext.decode` and `encode` run through `llama_process`.** Upstream deprecated `llama_decode`, `llama_encode` and `llama_batch_init/get_one/free`. `LlamaBatch` keeps its API but now owns its arrays; each context copies it into one reused `llama_batch_ext`. An invalid token id, an out-of-range seq_id, or a token with no seq_id now raises `ValueError` before decoding. `LlamaBatch.owner` is removed. `inferna.core`'s `Session` and `Embedder` also use `llama_batch_ext`.
+
+- **`LlamaModelParams.kv_overrides` is a dict of key to bool, int, float or str**, as in cyllama and `LlamaModelQuantizeParams`; it is None when unset. It was a list of `LlamaModelKvOverride`. The list form is still accepted, with a `DeprecationWarning`, and will be removed in 2.0. The getter now returns the dict.
+
+- **`LlamaModelQuantizeParams.imatrix` is None when unset**, as are the new `activations`, `statistics` and `stats_schema`. It was `{}`.
+
+- **`get_decision_type` names every upstream decision type.** It returned `"unknown"` for `cloudflare-clef-omni` (new in v1.1.1) and for 5 types that predate it, such as `lfm3-d1`. None of the 6 is supported yet.
+
+- **llama.cpp bumped to `b12977` (v1.1.1).** `MtmdGenAudioType` gains the 8 new pipelines, `ZONOS3` through `VOXCPM2`. `gen_audio_info` now reports `n_channels`, because gen-audio PCM output can be interleaved stereo. `ggml-metal-pin-msl-version-set-lang.patch` is rebased; see `scripts/patches/README.md`.
+
+### Fixed
+
+- **Loading a vocab-only model aborted the process.** `LlamaModel` read the per-layer head counts at load, and upstream aborts on a model with no layers. They are now 0.
+
 ## [1.0.0]
 
 Ports the binding, CLI, build and download fixes of cyllama `1.0.0a1`. Removes the agent, RAG, integration and server layers; they remain in [cyllama](https://github.com/shakfu/cyllama). Links the three bindings into one extension. Supports free-threaded CPython.

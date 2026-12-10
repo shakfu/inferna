@@ -138,7 +138,7 @@ class BatchMemoryPool:
         # Pool key is the construction-time capacity, not the live token count.
         # LlamaBatch exposes both as `_n_tokens` and `n_tokens_capacity`.
         # A closed batch has freed arrays; handing it out again would reuse them.
-        if batch._closed or not batch.owner:
+        if batch._closed:
             return
         n_tokens: int = batch._n_tokens
         embd: int = batch.embd

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
 #include <stdexcept>
 
 namespace inferna::core {
@@ -59,22 +60,19 @@ std::vector<Embedding> Embedder::embed(const std::vector<std::string>& texts) {
 
 void Embedder::run(const std::vector<std::vector<llama_token>>& toks, size_t first, size_t count,
                    std::vector<Embedding>& out) {
-    int32_t n = 0;
-    for (size_t s = 0; s < count; ++s) n += (int32_t) toks[first + s].size();
-    llama_batch b = llama_batch_init(n, 0, 1);
-    std::unique_ptr<llama_batch, void (*)(llama_batch*)> guard(&b, [](llama_batch* p) { llama_batch_free(*p); });
+    std::unique_ptr<llama_batch_ext, void (*)(llama_batch_ext*)> b(llama_batch_ext_init(ctx_), llama_batch_ext_free);
+    if (!b) throw std::bad_alloc();
     for (size_t s = 0; s < count; ++s)
         for (size_t i = 0; i < toks[first + s].size(); ++i) {
-            b.token[b.n_tokens] = toks[first + s][i];
-            b.pos[b.n_tokens] = (llama_pos) i;
-            b.n_seq_id[b.n_tokens] = 1;
-            b.seq_id[b.n_tokens][0] = (llama_seq_id) s;
-            b.logits[b.n_tokens] = true;
-            ++b.n_tokens;
+            int32_t idx = llama_batch_ext_add_token(b.get(), (llama_seq_id) s, toks[first + s][i]);
+            if (idx < 0) throw std::runtime_error("cannot add a token to the batch (code " + std::to_string(idx) + ")");
+            llama_pos pos = (llama_pos) i;
+            llama_batch_ext_set_pos(b.get(), idx, &pos);
+            llama_batch_ext_set_output_embd(b.get(), idx, true);
         }
     if (llama_memory_t mem = llama_get_memory(ctx_)) llama_memory_clear(mem, true);
-    int rc = llama_decode(ctx_, b);
-    if (rc != 0) throw std::runtime_error("llama_decode failed with code " + std::to_string(rc));
+    int rc = llama_process(ctx_, LLAMA_PROCESS_TYPE_DECODE, b.get());
+    if (rc != 0) throw std::runtime_error("llama_process failed with code " + std::to_string(rc));
 
     const int d = n_embd();
     int32_t row = 0;

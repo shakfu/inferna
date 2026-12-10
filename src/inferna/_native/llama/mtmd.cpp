@@ -284,7 +284,21 @@ void register_mtmd(nb::module_& m) {
         .value("SOPRANO",    MTMD_GEN_AUDIO_TYPE_SOPRANO)
         .value("LFM3A",      MTMD_GEN_AUDIO_TYPE_LFM3A)
         .value("CHATTERBOX", MTMD_GEN_AUDIO_TYPE_CHATTERBOX)
-        .value("DRAMA3",     MTMD_GEN_AUDIO_TYPE_DRAMA3);
+        .value("DRAMA3",     MTMD_GEN_AUDIO_TYPE_DRAMA3)
+        .value("ZONOS3",     MTMD_GEN_AUDIO_TYPE_ZONOS3)
+        .value("YUE2",       MTMD_GEN_AUDIO_TYPE_YUE2)
+        .value("MINIMAX_MUSIC3", MTMD_GEN_AUDIO_TYPE_MINIMAX_MUSIC3)
+        .value("FISH_S2",    MTMD_GEN_AUDIO_TYPE_FISH_S2)
+        .value("MOSHI",      MTMD_GEN_AUDIO_TYPE_MOSHI)
+        .value("KOKORO",     MTMD_GEN_AUDIO_TYPE_KOKORO)
+        .value("TINY_VOCA",  MTMD_GEN_AUDIO_TYPE_TINY_VOCA)
+        .value("VOXCPM2",    MTMD_GEN_AUDIO_TYPE_VOXCPM2);
+
+    nb::enum_<mtmd_helper_media_type>(m, "MtmdMediaType", "Media kind reported by get_media_meta().")
+        .value("UNKNOWN", MTMD_HELPER_MEDIA_TYPE_UNKNOWN)
+        .value("IMAGE",   MTMD_HELPER_MEDIA_TYPE_IMAGE)
+        .value("AUDIO",   MTMD_HELPER_MEDIA_TYPE_AUDIO)
+        .value("VIDEO",   MTMD_HELPER_MEDIA_TYPE_VIDEO);
 
     nb::enum_<mtmd_helper_gen_audio_out_mode>(m, "MtmdGenAudioOutMode",
         "What a response that continues a sequence (set_input n_past > 0) outputs.")
@@ -468,7 +482,13 @@ void register_mtmd(nb::module_& m) {
             [](MtmdBitmapW& s, const std::string& v){
                 if (!s.ptr) throw std::runtime_error("Bitmap not initialized");
                 mtmd_bitmap_set_id(s.ptr, v.c_str());
-            });
+            })
+        .def("set_transcript", [](MtmdBitmapW& s, std::optional<std::string> text){
+            if (!s.ptr) throw std::runtime_error("Bitmap not initialized");
+            mtmd_bitmap_set_transcript(s.ptr, text ? text->c_str() : nullptr);
+        }, "text"_a.none(),
+           "Set the transcript of an audio bitmap; None clears it. Some TTS models use it to clone "
+           "a speaker reference more closely. Upstream has no getter.");
 
     // -------------------------------------------------------------------------
     // MtmdInputChunk — non-owning; tied to MtmdInputChunks lifetime.
@@ -601,11 +621,12 @@ void register_mtmd(nb::module_& m) {
             mtmd_helper_cap c = mtmd_helper_get_capabilities(inferna::unwrap_model(s.model_obj), s.ptr);
             nb::dict d;
             d["chat"] = c.chat; d["vision"] = c.vision; d["audio"] = c.audio; d["video"] = c.video;
-            d["audio_stream"] = c.audio_stream; d["text_gen"] = c.text_gen;
+            d["audio_stream"] = c.audio_stream; d["audio_duplex"] = c.audio_duplex; d["text_gen"] = c.text_gen;
             d["audio_gen"] = c.audio_gen; d["audio_gen_spk_ref"] = c.audio_gen_spk_ref;
             return d;
         }, "Model/mmproj capabilities as a dict of bools. ``video`` is also False when "
-           "the build lacks MTMD_VIDEO; ``audio_gen_spk_ref`` means voice cloning from a speaker reference.")
+           "the build lacks MTMD_VIDEO; ``audio_duplex`` means the model speaks while it listens "
+           "(e.g. Hibiki); ``audio_gen_spk_ref`` means voice cloning from a speaker reference.")
         .def("model_can_chat", [](MtmdContextW& s, nb::object llama_ctx){
             inferna::Use use(s);
             inferna::CtxUse lctx(llama_ctx);
@@ -617,11 +638,25 @@ void register_mtmd(nb::module_& m) {
             nb::dict d;
             d["type"] = inf.type;
             d["sample_rate"] = inf.sample_rate;
+            d["n_channels"] = inf.n_channels;
             d["model_variant"] = inf.model_variant ? nb::cast(std::string(inf.model_variant)) : nb::none();
             d["n_voices"] = inf.n_voices;
             return d;
         }, "Audio generation pipeline: ``type`` (MtmdGenAudioType), ``sample_rate``, "
-           "``model_variant``, ``n_voices``.")
+           "``n_channels`` (gen-audio PCM can be interleaved stereo), ``model_variant``, ``n_voices``.")
+        .def("gen_audio_g2p", [](MtmdContextW& s, const std::string& word) -> inferna::OptTyped<std::string> {
+            inferna::Use use(s);
+            // -1: buffer too small; upstream gives no size hint
+            for (size_t cap = 256; cap <= (1u << 20); cap *= 4) {
+                std::vector<char> buf(cap);
+                int32_t n = mtmd_gen_audio_g2p(s.ptr, word.c_str(), buf.data(), buf.size());
+                if (n == 0) return nb::none();
+                if (n > 0) return nb::cast(std::string(buf.data(), n));
+            }
+            throw std::runtime_error("g2p output for '" + word + "' exceeds 1 MiB");
+        }, "word"_a,
+           "Pronunciation of ``word`` from the mmproj's letter-to-sound model, phonemes separated by "
+           "spaces. None if the model has no letter-to-sound model or no pronunciation for ``word``.")
         .def("gen_audio_voices", [](MtmdContextW& s){
             inferna::Use use(s);
             return voice_names(s.ptr);
@@ -973,7 +1008,9 @@ void register_mtmd(nb::module_& m) {
         .def("set_input",
             [](MtmdAudioGeneratorW& s, const std::string& prompt, nb::object speaker_obj,
                std::optional<std::string> lang, int top_k, float top_p, float temp, uint32_t seed,
-               bool wav, bool stream, int32_t n_past, mtmd_helper_gen_audio_out_mode out_mode){
+               bool wav, bool stream, int32_t n_past, mtmd_helper_gen_audio_out_mode out_mode,
+               std::optional<std::string> speaker_text, std::optional<float> speed, std::optional<float> loudness,
+               std::optional<float> cfg_scale, std::optional<int32_t> flow_steps){
                 if (n_past < 0) throw std::invalid_argument("n_past must be >= 0");
                 // upstream reads out_mode only when continuing a sequence
                 if (n_past == 0 && out_mode != MTMD_HELPER_GEN_AUDIO_OUT_AUTO)
@@ -996,6 +1033,12 @@ void register_mtmd(nb::module_& m) {
                 inp.stream = stream;
                 inp.n_past = n_past;
                 inp.out_mode = out_mode;
+                // upstream reads speaker_ref_text only inside set_input
+                if (speaker_text && !speaker_text->empty()) inp.speaker_ref_text = speaker_text->c_str();
+                if (speed) inp.speed = *speed;
+                if (loudness) inp.loudness = *loudness;
+                if (cfg_scale) inp.cfg_scale = *cfg_scale;
+                if (flow_steps) inp.flow_steps = *flow_steps;
                 s.h_state = nullptr;
                 s.prompt_done = false;
                 int32_t rc;
@@ -1003,6 +1046,9 @@ void register_mtmd(nb::module_& m) {
                     nb::gil_scoped_release nogil;
                     rc = mtmd_helper_gen_audio_set_input(s.ptr, &inp);
                 }
+                if (rc == 2) throw std::invalid_argument(
+                    "Audio generator rejected the delivery settings (speed, loudness, cfg_scale or flow_steps): "
+                    "out of range, or not supported by this model");
                 if (rc != 0) throw std::runtime_error(
                     "Audio generator set_input failed with error code: " + std::to_string(rc) +
                     (n_past > 0 ? " (only LFM3-Audio can continue a sequence)" : ""));
@@ -1010,13 +1056,22 @@ void register_mtmd(nb::module_& m) {
             "prompt"_a, "speaker"_a.none() = nb::none(), "lang"_a.none() = nb::none(),
             "top_k"_a = 0, "top_p"_a = 0.0f, "temp"_a = -1.0f, "seed"_a = 0xFFFFFFFFu, "wav"_a = true, "stream"_a = false,
             "n_past"_a = 0, "out_mode"_a = MTMD_HELPER_GEN_AUDIO_OUT_AUTO,
+            "speaker_text"_a.none() = nb::none(), "speed"_a.none() = nb::none(), "loudness"_a.none() = nb::none(),
+            "cfg_scale"_a.none() = nb::none(), "flow_steps"_a.none() = nb::none(),
             "Start a new utterance; discards any previous state. ``speaker`` is reference audio for "
             "voice cloning or a voice bitmap from MtmdContext.gen_audio_voice. top_k/top_p of 0 use "
             "the pipeline default; temp < 0 uses the model default and 0 is greedy, if the model supports it; "
             "seed 0xFFFFFFFF is random. ``wav`` selects 16-bit WAV over float32 "
             "PCM. With ``stream``, each get_output() returns only new audio; call flush() after the "
             "last step_gen(). n_past > 0 continues a sequence of that many positions with ``prompt`` as raw "
-            "text, and out_mode picks what the response outputs (LFM3-Audio only).")
+            "text, and out_mode picks what the response outputs (LFM3-Audio only). ``speaker_text`` is the "
+            "transcript of ``speaker`` (Fish S2, Qwen3-TTS). ``speed`` (> 0), ``loudness`` (LUFS, < 0), "
+            "``cfg_scale`` (> 0) and ``flow_steps`` ([1, 1024]) apply only to models that support them; None "
+            "keeps the model default. Raises ValueError if upstream rejects a delivery setting.")
+        .def_prop_ro("max_frames", [](MtmdAudioGeneratorW& s){
+            ChildUse use(s);
+            return mtmd_helper_gen_audio_max_frames(s.ptr);
+        }, "Frame limit of the model, for a caller with none of its own; 0 means step_gen() stops by itself.")
         .def("step_prompt", [](MtmdAudioGeneratorW& s, int32_t n_batch){
             ChildUse use(s);
             if (n_batch <= 0) throw std::invalid_argument("n_batch must be positive");
@@ -1113,6 +1168,30 @@ void register_mtmd(nb::module_& m) {
     m.def("get_default_media_marker", [](){
         return std::string(mtmd_default_marker());
     }, "The default placeholder string (e.g. '<__media__>') marking media positions in input text.");
+
+    m.def("get_media_meta", [](nb::bytes data) -> nb::object {
+        mtmd_helper_media_meta meta{};
+        int32_t rc;
+        {
+            nb::gil_scoped_release nogil;  // bytes are immutable; ffprobe may run for video
+            rc = mtmd_helper_get_media_meta((const unsigned char*) data.c_str(), data.size(),
+                                            mtmd_helper_init_opt_default(), &meta);
+        }
+        if (rc != 0) return nb::none();
+        nb::dict d;
+        d["type"] = meta.type;
+        d["width"] = meta.width;
+        d["height"] = meta.height;
+        d["sample_rate"] = meta.sample_rate;
+        d["duration"] = meta.duration;
+        d["n_frames"] = meta.n_frames;
+        return d;
+    }, "data"_a,
+       "Metadata of an image, audio or video file held in ``data``, without decoding it: ``type`` "
+       "(MtmdMediaType), ``width``, ``height`` (image, video frame), ``sample_rate`` (audio, source "
+       "rate), ``duration`` (audio, video; seconds, -1 if unknown) and ``n_frames`` (video; -1 if "
+       "unknown). None if the format is not recognized. Video and webp need an MTMD_VIDEO build with "
+       "ffprobe on PATH.");
 
     m.def("get_mmproj_caps", [](const std::string& mmproj_path){
         nb::module_ os = nb::module_::import_("os");

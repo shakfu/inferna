@@ -17,7 +17,7 @@ A `core.Session` holds one `std::atomic<bool>` cancel flag. `Session.cancel()` s
 
 - **Between tokens.** The C++ generation loop checks it once per token.
 
-- **Mid-decode.** An abort callback installed on the `llama_context` reads it during `llama_decode`. ggml then stops scheduling the graph and `llama_decode` returns early. This makes cancellation fast during a long prompt prefill.
+- **Mid-decode.** An abort callback installed on the `llama_context` reads it during `llama_process`. ggml then stops scheduling the graph and `llama_process` returns early. This makes cancellation fast during a long prompt prefill.
 
 The process is not killed. Tokens produced before the cancel are returned. Only the in-progress batch is discarded. A cancel that aborts a decode also clears the prompt cache.
 

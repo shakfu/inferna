@@ -169,7 +169,10 @@ def _tiny_model(decision_type=None):
 
 
 class TestDecisionType:
-    @pytest.mark.parametrize("value, expected", [("lev", "lev"), ("laya", "laya"), ("foo", "unknown")])
+    @pytest.mark.parametrize(
+        "value, expected",
+        [("lev", "lev"), ("laya", "laya"), ("cloudflare-clef-omni", "cloudflare-clef-omni"), ("foo", "unknown")],
+    )
     def test_from_metadata(self, value, expected):
         assert get_decision_type(_tiny_model(value)) == expected
 

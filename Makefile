@@ -252,17 +252,32 @@ reset:
 # used as the reference for the decision-model parity tests. Both run only when
 # the binary is (re)built; a llama.cpp upgrade rebuilds $(LIBLAMMA) and so this.
 LLAMA_SERVER := build/llama-server/bin/llama-server
+UPSTREAM_CONFIGURE := cmake -S build/llama.cpp -B build/llama-server -DCMAKE_BUILD_TYPE=Release \
+	-DLLAMA_BUILD_SERVER=ON -DLLAMA_BUILD_TOOLS=ON -DLLAMA_BUILD_TESTS=OFF \
+	-DLLAMA_BUILD_EXAMPLES=OFF -DBUILD_SHARED_LIBS=OFF -DLLAMA_CURL=OFF
 
 .PHONY: llama-server
 
 llama-server: $(LLAMA_SERVER)
 
 $(LLAMA_SERVER): $(LIBLAMMA)
-	@cmake -S build/llama.cpp -B build/llama-server -DCMAKE_BUILD_TYPE=Release \
-		-DLLAMA_BUILD_SERVER=ON -DLLAMA_BUILD_TOOLS=ON -DLLAMA_BUILD_TESTS=OFF \
-		-DLLAMA_BUILD_EXAMPLES=OFF -DBUILD_SHARED_LIBS=OFF -DLLAMA_CURL=OFF
+	@$(UPSTREAM_CONFIGURE)
 	@cmake --build build/llama-server --target llama-server -j
 	@INFERNA_UPSTREAM_SERVER=$@ uv run pytest tests/test_decision.py -k parity -v || { rm -f $@; exit 1; }
+	@touch $@
+
+# Upstream llama-imatrix and llama-quantize, from the same tree, as the reference
+# for the imatrix quantization parity test.
+LLAMA_QUANTIZE := build/llama-server/bin/llama-quantize
+
+.PHONY: llama-quantize
+
+llama-quantize: $(LLAMA_QUANTIZE)
+
+$(LLAMA_QUANTIZE): $(LIBLAMMA)
+	@$(UPSTREAM_CONFIGURE)
+	@cmake --build build/llama-server --target llama-imatrix llama-quantize -j
+	@INFERNA_UPSTREAM_BIN=$(@D) uv run pytest tests/test_imatrix.py -k llama_quantize -v || { rm -f $@; exit 1; }
 	@touch $@
 
 # =============================================================================

@@ -1153,6 +1153,9 @@ params.use_mlock = False
 # use_mlock and use_direct_io are a boolean view over it.
 params.load_mode = LLAMA_LOAD_MODE_MMAP_MLOCK
 
+# override metadata at load: bool, int, float or str values
+params.kv_overrides = {"llama.context_length": 4096}
+
 model = LlamaModel("models/llama.gguf", params)
 
 # Properties
@@ -1419,6 +1422,32 @@ batch = llama_batch_get_one(tokens, n_past=0)
 - `embd` must be 0; any other value raises `ValueError`. Use `LlamaBatchExt.add_embd(seq_id, embd)` for embedding input.
 
 - Negative sizes, `n_seq_max < 1` and use after `close()` raise.
+
+- `LlamaContext.decode` and `encode` copy the batch into a `llama_batch_ext` and call `llama_process`. An invalid token id, a seq_id outside `[0, n_seq_max)` or a token with no seq_id raises `ValueError` before decoding.
+
+---
+
+### Quantization
+
+`llama_model_quantize` writes a quantized copy of a GGUF model, as `llama-quantize` does.
+
+```python
+from inferna.llama.llama_cpp import LlamaModelQuantizeParams, llama_model_quantize
+
+params = LlamaModelQuantizeParams()
+params.ftype = 15                      # LLAMA_FTYPE_MOSTLY_Q4_K_M
+params.load_imatrix("imatrix.gguf")    # llama-imatrix output, GGUF or legacy .dat
+params.target_bpw = 4.5                # optional; or target_size in bytes; both need an imatrix
+params.kv_overrides = {"general.name": "my-model-q4"}  # metadata written to the output
+params.abort_callback = lambda: False  # return True to cancel
+llama_model_quantize("model-f16.gguf", "model-q4.gguf", params)
+```
+
+- `load_imatrix` sets `imatrix`, `activations`, `statistics` and `stats_schema`, and records the `quantize.imatrix.*` keys that `llama-quantize` writes. Each field is also settable as a dict of tensor name to floats.
+- `inferna.llama.imatrix.load_imatrix(path)` returns the normalized data, to inspect or filter before setting it.
+- `kv_overrides` values are bool, int, float or str; keys and strings are limited to 127 bytes. Upstream writes ints as uint32.
+- `llama_model_quantize` raises `InterruptedError` on abort and `RuntimeError` on failure.
+- `make llama-quantize` builds upstream `llama-imatrix` and `llama-quantize` from the same llama.cpp tree, then checks that `llama_model_quantize` writes a byte-identical file.
 
 ---
 
@@ -1737,23 +1766,26 @@ n_past = mtmd.eval_chunks(ctx, chunks)   # decodes text and image; sample from c
 | `supports_vision`, `supports_audio`, `audio_sample_rate` | Capabilities of the projector |
 | `uses_non_causal`, `uses_mrope` | Attention and position scheme of media tokens |
 | `model_can_chat(llama_ctx)` | False for a TTS-only model (audio output, no chat template) |
-| `capabilities` | Dict of bools: `chat`, `vision`, `audio`, `video`, `audio_stream`, `text_gen`, `audio_gen`, `audio_gen_spk_ref` |
+| `capabilities` | Dict of bools: `chat`, `vision`, `audio`, `video`, `audio_stream`, `audio_duplex` (speaks while it listens), `text_gen`, `audio_gen`, `audio_gen_spk_ref` |
 | `batch()` | `MtmdBatch` that encodes several media chunks in one projector pass |
 | `open_video(path, fps_target=0.0, ffmpeg_bin_dir=None, timestamp_interval_ms=0, no_soundtrack=False)` | `MtmdVideo` over a file, decoded by ffmpeg; iterate it for `("image", MtmdBitmap)` and `("text", str)` items |
 | `open_video_buffer(data, ...)` | As `open_video`, from bytes |
-| `gen_audio_info` | Dict: `type` (`MtmdGenAudioType`), `sample_rate`, `model_variant`, `n_voices` |
+| `gen_audio_info` | Dict: `type` (`MtmdGenAudioType`), `sample_rate`, `n_channels` (gen-audio PCM can be interleaved stereo), `model_variant`, `n_voices` |
+| `gen_audio_g2p(word)` | Phonemes of `word` from the mmproj's letter-to-sound model, space-separated; `None` if there is none |
 | `gen_audio_voices()`, `gen_audio_voice(name)` | Predefined TTS voice names; one voice as a bitmap to pass as `speaker` |
 | `close()`, `is_valid` | Free the projector; open flag |
 
 For models with non-causal attention on media (gemma3, and gemma4 apart from E2B/E4B), a media chunk must fit in one batch. `eval_chunks` raises `ValueError` when it exceeds `n_batch` or the context's `n_ubatch`.
 
-`MtmdBitmap` loads media with `from_file(ctx, path)` or `from_buffer(ctx, data)`, or builds it from pixels or samples with `create_image` / `create_audio`.
+`MtmdBitmap` loads media with `from_file(ctx, path)` or `from_buffer(ctx, data)`, or builds it from pixels or samples with `create_image` / `create_audio`. `set_transcript(text)` attaches the transcript of a speaker-reference clip.
 
 `get_mmproj_caps(path)` reads an mmproj's `vision`, `audio` and `gen_audio` flags without loading a context.
 
+`get_media_meta(data)` reads an image, audio or video buffer's `type` (`MtmdMediaType`), `width`, `height`, `sample_rate`, `duration` and `n_frames` from its headers, or returns `None` for an unknown format. Video and webp need an `MTMD_VIDEO` build with ffprobe on `PATH`.
+
 `MtmdBatch.get_output_embd(chunk, n_embd)` returns flat row-major embeddings as a float32 `memoryview`, as `get_output_embeddings` does. Both check `n_embd` against the model's input embedding width.
 
-`MtmdAudioGenerator(llama_ctx, mtmd)` drives TTS one frame at a time: `set_input`, `step_prompt` until 0, then `step_gen(token)` per sampled backbone token, then `get_output`. For LFM3-Audio, `set_input(n_past=..., out_mode=...)` continues a sequence; when `next_is_text()` is true, sample a text token with `get_logit_bias()` applied and pass it to `step_gen`. `inferna.llama.tts.MtmdTTSGenerator` wraps that loop, with `generate(text)` and `stream(text)`; `inferna tts -mm` uses it.
+`MtmdAudioGenerator(llama_ctx, mtmd)` drives TTS one frame at a time: `set_input`, `step_prompt` until 0, then `step_gen(token)` per sampled backbone token, then `get_output`. For LFM3-Audio, `set_input(n_past=..., out_mode=...)` continues a sequence; when `next_is_text()` is true, sample a text token with `get_logit_bias()` applied and pass it to `step_gen`. `set_input` also takes `speaker_text` (transcript of `speaker`) and the delivery settings `speed`, `loudness`, `cfg_scale` and `flow_steps`; a model that does not support one, or a value out of range, raises `ValueError`. `max_frames` is the model's frame limit, 0 if `step_gen` stops by itself. `inferna.llama.tts.MtmdTTSGenerator` wraps that loop, with `generate(text)` and `stream(text)`; `inferna tts -mm` uses it.
 
 `inferna.llama.mtmd.multimodal` adds higher-level wrappers: `MultimodalProcessor`, `ImageAnalyzer`, `VisionLanguageChat` and `AudioProcessor`. See `tests/examples/multimodal_example.py`.
 
@@ -2530,7 +2562,7 @@ for chunk in complete("Write a long essay", model_path="model.gguf",
 
 - **Python**: >=3.12
 
-- **llama.cpp**: b12359
+- **llama.cpp**: b12977
 
 - **Platform**: macOS, Linux, Windows
 
