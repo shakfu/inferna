@@ -138,7 +138,10 @@ class TestTraining:
 
         path = str(tmp_path / "trained.gguf")
         m.save_to_file(path)
-        reloaded = cy.LlamaModel(path, verbose=False)
+        # CPU, as trainable() falls back to on paravirtual Metal, whose logits differ by ~5e-4
+        p = cy.LlamaModelParams()
+        p.n_gpu_layers = 0
+        reloaded = cy.LlamaModel(path, p, verbose=False)
         probe = [3, 4, 5, 6]
         assert last_logits(reloaded, probe) == pytest.approx(last_logits(m, probe), abs=1e-4)
 
