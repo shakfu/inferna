@@ -1,24 +1,24 @@
-# Inferna - a multimodal Python inference library
+# Inferna: a multimodal Python inference library
 
 Inferna runs local text, speech, and image models from Python. It wraps three C++ inference engines behind one high-level API:
 
-- **[llama.cpp](https://github.com/ggml-org/llama.cpp)** - text generation, chat, embeddings, and text-to-speech
+- [llama.cpp](https://github.com/ggml-org/llama.cpp): text generation, chat, embeddings, and text-to-speech
 
-- **[whisper.cpp](https://github.com/ggml-org/whisper.cpp)** - speech-to-text transcription and translation
+- [whisper.cpp](https://github.com/ggml-org/whisper.cpp): speech-to-text transcription and translation
 
-- **[stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)** - image and video generation
+- [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp): image and video generation
 
 The bindings use [nanobind](https://github.com/wjakob/nanobind) and build as one extension, `inferna._native`. Generation, transcription and embedding run in C++ without the GIL, and the package supports free-threaded CPython 3.14t and 3.15t. It has no required Python dependencies.
 
 Agents, RAG, framework integrations, and the Python and embedded servers are in [cyllama](https://github.com/shakfu/cyllama).
 
-**[Documentation](https://shakfu.github.io/inferna/)** | **[PyPI](https://pypi.org/project/inferna/)** | **[Changelog](CHANGELOG.md)**
+[Documentation](https://shakfu.github.io/inferna/) | [PyPI](https://pypi.org/project/inferna/) | [Changelog](CHANGELOG.md)
 
 ## Relation to cyllama
 
 Inferna started as a nanobind rewrite of sibling project [cyllama](https://github.com/shakfu/cyllama), a [Cython](https://cython.org/) wrapper of the same `.cpp` stack. Both projects are maintained. Both track llama.cpp: they pin the same llama.cpp, whisper.cpp and stable-diffusion.cpp revisions, and their version numbers follow llama.cpp's. Both share their build scaffolding and publish `cp312-abi3` wheels.
 
-After `1.0.0a0`, inferna became the lean and modular binding and cyllama stays the batteries-included one. Previously, inferna had copied cyllama's Python layers, and each cyllama fix there had to be ported by hand. inferna now drops those layers and moves generation, sampling, chat templating and embedding into C++. A generation loop in C++ holds no shared state in Python objects, which keeps it correct under free-threading.
+Before `1.0.0a0`, inferna copied cyllama's Python layers, and each cyllama fix there had to be ported by hand. Since then, inferna drops those layers and moves generation, sampling, chat templating and embedding into C++. cyllama keeps the agents, RAG, servers and integrations. A generation loop in C++ holds no shared state in Python objects, which keeps it correct under free-threading.
 
 | | inferna | cyllama |
 |---|---|---|
@@ -32,43 +32,41 @@ A release may not include every variant. Check [PyPI](https://pypi.org/project/i
 
 ## Modular design
 
-The 1.0 redesign made modularity a goal: use one engine without carrying the others.
+Since 1.0, each engine can be built, imported and used without the others.
 
-- **Independent bindings.** `inferna.llama` wraps llama.cpp, `inferna.whisper` wraps whisper.cpp, and `inferna.sd` wraps stable-diffusion.cpp. None imports another.
+- `inferna.llama` wraps llama.cpp, `inferna.whisper` wraps whisper.cpp, and `inferna.sd` wraps stable-diffusion.cpp. None imports another.
 
-- **One-way layering.** The high-level layer (`inferna.api`, `inferna.batching`, `inferna.embedder`) imports the bindings. Bindings and shared helpers never import it. `tests/test_import_direction.py` checks both rules from the AST, including imports inside functions.
+- The high-level layer (`inferna.api`, `inferna.batching`, `inferna.embedder`) imports the bindings. Bindings and shared helpers never import it. `tests/test_import_direction.py` checks both rules from the AST, including imports inside functions.
 
-- **Build-time selection.** `WITH_WHISPER=0` or `WITH_STABLEDIFFUSION=0` leaves a module out of the build. Importing it then raises `ImportError` naming the flag. A build without whisper also lacks `core.Transcriber`.
+- `WITH_WHISPER=0` or `WITH_STABLEDIFFUSION=0` leaves a module out of the build. Importing it then raises `ImportError` naming the flag. A build without whisper also lacks `core.Transcriber`.
 
-- **Load what you use.** `import inferna` imports the llama packages only, not `inferna.whisper` or `inferna.sd`.
+- `import inferna` imports the llama packages only, not `inferna.whisper` or `inferna.sd`.
 
-- **One ggml.** Earlier releases built one extension per wrapped library. All three now link one copy of ggml in `inferna._native`, so they share one backend registry.
-
-The agent, RAG, server and framework-adapter code was removed. cyllama has its own versions.
+- All three engines link one copy of ggml in `inferna._native` and share one backend registry. Earlier releases built one extension per wrapped library.
 
 ## Features
 
-- High-level API -- `complete()`, `chat()`, and the `LLM` class
+- High-level API: `complete()`, `chat()`, and the `LLM` class
 
-- Native core -- `inferna.core` runs generation, sampling, chat templating, embedding and transcription in C++ without the GIL
+- Native core: `inferna.core` runs generation, sampling, chat templating, embedding and transcription in C++ without the GIL
 
-- Free-threading -- `cp314t` and `cp315t` wheels; one model shared by sessions on several threads
+- Free-threading: `cp314t` and `cp315t` wheels; one model shared by sessions on several threads
 
-- Zero-copy arrays -- logits, embeddings and images return `memoryview`s that numpy and torch read without a copy
+- Zero-copy arrays: logits, embeddings and images return `memoryview`s that numpy and torch read without a copy
 
-- Typed -- generated `.pyi` stubs for the extension, checked in CI
+- Typed: generated `.pyi` stubs for the extension, checked in CI
 
-- Streaming -- token-by-token output with callbacks, iterators, or asyncio
+- Streaming: token-by-token output with callbacks, iterators, or asyncio
 
-- Batch processing -- multiple prompts in one decode, one sampler per sequence
+- Batch processing: multiple prompts in one decode, one sampler per sequence
 
-- GPU acceleration -- Metal (macOS), CUDA (NVIDIA), ROCm (AMD), Vulkan (cross-platform), SYCL (Intel)
+- GPU acceleration: Metal (macOS), CUDA (NVIDIA), ROCm (AMD), Vulkan (cross-platform), SYCL (Intel)
 
-- Speculative decoding -- draft-model-accelerated generation
+- Speculative decoding: draft-model-accelerated generation
 
-- Speech recognition -- whisper.cpp transcription and translation
+- Speech recognition: whisper.cpp transcription and translation
 
-- Image and video generation -- stable-diffusion.cpp image, image-edit, and video models
+- Image and video generation: stable-diffusion.cpp image, image-edit, and video models
 
 ## Installation
 
@@ -115,7 +113,7 @@ print(build_config.backend())                 # full per-backend config dict
 
 ### Python version and wheels
 
-For the standard (GIL) interpreter, inferna publishes only **abi3** wheels, built against the CPython stable ABI. Each wheel is tagged `cp312-abi3-<platform>` and imports on Python 3.12, 3.13, 3.14, 3.15, and later. One wheel per platform replaces one per Python version.
+For the standard (GIL) interpreter, inferna publishes only abi3 wheels, built against the CPython stable ABI. Each wheel is tagged `cp312-abi3-<platform>` and imports on Python 3.12, 3.13, 3.14, 3.15, and later. One wheel per platform replaces one per Python version.
 
 Free-threaded interpreters cannot load abi3 wheels. Release builds also produce `cp314t` and `cp315t` wheels for the CPU/Metal build, and `cp314t` wheels for CUDA on Linux. GitHub runners have no GPU, so a GPU backend gets free-threaded wheels only after `tests/ft` passes five times on its hardware. CUDA passed on an RTX 4060 under 3.14t; its `cp315t` wheel waits for the same run under 3.15t. Vulkan, SYCL and ROCm wheels are GIL-only until they pass.
 
@@ -136,7 +134,7 @@ GGML_CUDA=1 python scripts/manage.py build --all --deps-only --no-sd-examples
 GGML_CUDA=1 pip install . --no-build-isolation
 ```
 
-`pip install inferna --no-binary inferna` does **not** work: an sdist-only install has no step that builds the deps. CI runs the same `manage.py build --deps-only` step in cibuildwheel's `before-all` hook.
+`pip install inferna --no-binary inferna` does not work: an sdist-only install has no step that builds the deps. CI runs the same `manage.py build --deps-only` step in cibuildwheel's `before-all` hook.
 
 A plain source build produces a version-specific extension. See [Building from source](#building-from-source) for the abi3 wheel target.
 
@@ -293,7 +291,7 @@ estimate = estimate_gpu_layers(model_path="model.gguf", gpu_memory_mb=8000)
 print(f"Recommended GPU layers: {estimate.layers}")
 ```
 
-**N-gram cache** -- reuse n-gram matches as draft tokens for repetitive text:
+**N-gram cache**, which reuses n-gram matches as draft tokens for repetitive text:
 
 ```python
 from inferna.llama.llama_cpp import NgramCache
@@ -601,25 +599,25 @@ make test
 make test-ft          # on free-threaded CPython 3.14t
 ```
 
-The `tests/` directory doubles as a set of usage examples.
+The tests in `tests/` also work as usage examples.
 
 ## Documentation
 
 Full documentation: [shakfu.github.io/inferna](https://shakfu.github.io/inferna/) (MkDocs). Serve locally with `make docs-serve`.
 
-- **[User Guide](docs/user_guide.md)** - all features
+- [User Guide](docs/user_guide.md): all features
 
-- **[CLI Cheatsheet](docs/cli-cheatsheet.md)** - every CLI command
+- [CLI Cheatsheet](docs/cli-cheatsheet.md): every CLI command
 
-- **[API Reference](docs/api_reference.md)**
+- [API Reference](docs/api_reference.md)
 
-- **[Threading](docs/threading.md)** - what to share across threads
+- [Threading](docs/threading.md): what to share across threads
 
-- **[Cookbook](docs/cookbook.md)** - recipes and patterns
+- [Cookbook](docs/cookbook.md): recipes and patterns
 
-- **[Changelog](CHANGELOG.md)** - release history
+- [Changelog](CHANGELOG.md): release history
 
-- **Examples** - `tests/examples/`
+- Examples: `tests/examples/`
 
 ## Contributing
 

@@ -122,7 +122,9 @@ Ports the binding, CLI, build and download fixes of cyllama `1.0.0a1`. Removes t
 
 - **Three binding inputs that freed memory or aborted now raise.**
   - `LlamaContext.set_adapters_lora` took an adapter loaded for another model. llama.cpp keeps the raw pointer, and that model frees it on destruction, so the next `decode()` read freed tensors.
+
   - `LlamaSampler.chain_remove` ran while a `chain_get()` view of the chain was alive. The view kept the raw link pointer, which the removed link's new owner could free. It now raises until the views are gone.
+
   - The `*_state_seq_*` methods skipped the `seq_id` range check that `memory_seq_*` does, and llama.cpp asserted.
 
 - **`WhisperVadContext.probs()` read the probability vector while `detect_speech()` resized it** on another thread with the GIL released. It now takes the busy guard. `WhisperContext.close()` is idempotent.

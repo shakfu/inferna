@@ -381,9 +381,9 @@ Inferna automatically discovers CUDA DLL paths when built with `GGML_CUDA=1`, bu
 
 1. **Install Vulkan SDK:**
 
-   - Linux: `sudo apt install vulkan-tools libvulkan-dev`
+    - Linux: `sudo apt install vulkan-tools libvulkan-dev`
 
-   - macOS: Install from [LunarG](https://vulkan.lunarg.com/)
+    - macOS: Install from [LunarG](https://vulkan.lunarg.com/)
 
 2. **Verify Vulkan:**
 
