@@ -219,3 +219,11 @@ def test_gguf_type_name(model_path):
         cy.gguf_type_name(t) for t in range(cy.GGUF_TYPE_COUNT)
     }
     assert cy.gguf_type_name(cy.GGUF_TYPE_COUNT) is None
+
+
+def test_gguf_context_manager_closes(model_path):
+    with GGUFContext.from_file(model_path) as ctx:
+        assert ctx.n_tensors > 0
+    with pytest.raises(RuntimeError, match="closed"):
+        ctx.n_tensors
+    ctx.close()  # idempotent

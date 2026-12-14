@@ -478,7 +478,7 @@ inferna memory models/llama.gguf --gpu-memory "4096,4096" --ctx-size 4096
 | `model_path` | positional | (required) | Path to GGUF model file |
 | `--gpu-memory` | string | | Available GPU memory in MB (multi-GPU: `"4096,4096"`) |
 | `--ctx-size` | int | 2048 | Context size |
-| `--batch-size` | int | 1 | Batch size |
+| `--batch-size` | int | 2048 | llama.cpp `n_batch` |
 | `--n-parallel` | int | 1 | Number of parallel sequences |
 | `--kv-cache-type` | choice | f16 | KV cache precision: `f16`, `f32` |
 | `--overview-only` | flag | | Show only memory overview |

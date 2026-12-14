@@ -22,6 +22,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ## [Unreleased]
 
+## [1.1.1]
+
 Ports cyllama's llama.cpp `b12977` (v1.1.1) bump.
 
 ### Added
@@ -33,6 +35,10 @@ Ports cyllama's llama.cpp `b12977` (v1.1.1) bump.
 - **Quantize metadata overrides.** `LlamaModelQuantizeParams.kv_overrides` takes a dict of key to bool, int, float or str, written to the output.
 
 - **Audio generation delivery settings.** `MtmdAudioGenerator.set_input` takes `speaker_text` (transcript of the speaker reference), `speed`, `loudness`, `cfg_scale` and `flow_steps`. A value out of range or unsupported by the model raises `ValueError`. `MtmdAudioGenerator.max_frames` gives the model's frame limit.
+
+- `GGUFContext` works as a context manager; leaving the `with` block calls `close()`.
+
+- `ggml_backend_dev_info()` entries include `memory_free` and `memory_total`, in bytes, as each backend reports them.
 
 - **Media and model metadata.** `get_media_meta(data)` reads the type, size, sample rate and duration of an image, audio or video buffer without decoding it. `MtmdBitmap.set_transcript`, `MtmdContext.gen_audio_g2p`, the `audio_duplex` capability, `LlamaModel.meta_arr_str`, `LlamaModel.dflash_variant` and the `LLAMA_DFLASH_VARIANT_*` constants wrap the matching new upstream symbols.
 
@@ -46,9 +52,27 @@ Ports cyllama's llama.cpp `b12977` (v1.1.1) bump.
 
 - **`get_decision_type` names every upstream decision type.** It returned `"unknown"` for `cloudflare-clef-omni` (new in v1.1.1) and for 5 types that predate it, such as `lfm3-d1`. None of the 6 is supported yet.
 
+- **CUDA wheels are about 14 MB smaller.** `llama.cpp-cuda-mmq-force-tiling-hip-only.patch` stops CUDA builds compiling the `mul_mat_q` variants that llama.cpp only launches on AMD GCN/CDNA. See `scripts/patches/README.md`.
+
 - **llama.cpp bumped to `b12977` (v1.1.1).** `MtmdGenAudioType` gains the 8 new pipelines, `ZONOS3` through `VOXCPM2`. `gen_audio_info` now reports `n_channels`, because gen-audio PCM output can be interleaved stereo. `ggml-metal-pin-msl-version-set-lang.patch` is rebased; see `scripts/patches/README.md`.
 
 ### Fixed
+
+- **`estimate_memory_usage()`, `estimate_gpu_layers()` and `dump_metadata_json()` no longer load the weights.** The metadata read did a full model load, which offloaded every layer to the GPU and failed for models larger than the GPU. It now loads with `no_alloc`, as llama.cpp's own fit does.
+
+- **`dump_metadata_json()` reports the model's shape.** It loaded the model, then returned hardcoded Llama-7B defaults for every field but vocab size, so `estimate_gpu_layers()` and `estimate_memory_usage()` sized every model as 32 layers, 4096 wide, without GQA. It now reads layers, widths, head counts, training context, sliding window, head sizes, file type and parameter count. Ported from cyllama 1.0.0.
+
+- **`estimate_gpu_layers()` and `estimate_memory_usage()` match llama.cpp's own load log.** Ported from cyllama 1.0.0, keeping inferna's argument names. On Llama-3.2-1B at `n_ctx` 2048:
+
+  - weights: 1252 MiB, read from the GGUF tensor table; it was 160 MiB. The fallback indexed its quantization table by GGML type instead of `llama_ftype`.
+
+  - KV cache: 64 MiB; it was 256. The formula multiplied by `n_batch` and `n_parallel`, and ignored grouped-query attention. Head size now comes from `attention.key_length`.
+
+  - compute buffer: 276 MiB; it was 1471. It is fitted to llama.cpp's reservation, within 10%; `tests/test_fix_memory_estimate.py` checks both against a live load.
+
+  `MemoryEstimate.layers` is now the `n_gpu_layers` value llama.cpp expects. It counts the output layer, which is offloaded first, so full offload is `n_layer + 1`. `vram` is the estimated usage, not the budget, and a multi-GPU split is proportional to each GPU's free memory. `n_batch` now defaults to 2048, as in llama.cpp, instead of 1. The new `n_ubatch` and `flash_attn` arguments also size the graph. `flash_attn` defaults to `None` (auto), sized as flash attention on. `n_ctx` is no longer clamped to the training context, since llama.cpp does not clamp it.
+
+- **Unrepaired dynamic Linux builds registered no backend.** They link ggml from `thirdparty/llama.cpp/dynamic`, which neither the package directory nor a wheel `.libs` directory covers. `ggml_backend_load_all()` now also scans the directory of the loaded `libggml-base`.
 
 - **Loading a vocab-only model aborted the process.** `LlamaModel` read the per-layer head counts at load, and upstream aborts on a model with no layers. They are now 0.
 

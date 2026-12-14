@@ -71,12 +71,15 @@ def gpu_present():
 
 
 def trainable(**opt):
-    """(model, ctx) after opt_init; SGD on CPU if the default device cannot run the step."""
+    """(model, ctx, n_gpu_layers) after opt_init; SGD on CPU if the default device cannot run the step.
+
+    n_gpu_layers is None for the default placement, 0 for the CPU fallback.
+    """
     m = tiny_model()
     ctx = train_ctx(m)
     try:
         ctx.opt_init(**opt)
-        return m, ctx
+        return m, ctx, None
     except ValueError as e:
         if "no device can run" not in str(e):
             raise
@@ -84,7 +87,7 @@ def trainable(**opt):
     m = tiny_model(n_gpu_layers=0)
     ctx = train_ctx(m)
     ctx.opt_init(**{**opt, "optimizer": "sgd", "learning_rate": 1e-2})
-    return m, ctx
+    return m, ctx, 0
 
 
 def last_logits(model, tokens):
@@ -127,7 +130,7 @@ class TestFromMetadata:
 
 class TestTraining:
     def test_loss_falls_and_save_round_trips(self, tmp_path):
-        m, ctx = trainable(learning_rate=1e-3)
+        m, ctx, n_gpu_layers = trainable(learning_rate=1e-3)
         tokens = data(ctx.n_ctx)
         first = ctx.opt_epoch(tokens, val_split=0.2)
         for _ in range(3):
@@ -138,9 +141,10 @@ class TestTraining:
 
         path = str(tmp_path / "trained.gguf")
         m.save_to_file(path)
-        # CPU, as trainable() falls back to on paravirtual Metal, whose logits differ by ~5e-4
+        # same placement as m: CPU and GPU kernels differ by ~5e-4 (Metal) to ~9e-4 (CUDA)
         p = cy.LlamaModelParams()
-        p.n_gpu_layers = 0
+        if n_gpu_layers is not None:
+            p.n_gpu_layers = n_gpu_layers
         reloaded = cy.LlamaModel(path, p, verbose=False)
         probe = [3, 4, 5, 6]
         assert last_logits(reloaded, probe) == pytest.approx(last_logits(m, probe), abs=1e-4)
@@ -152,7 +156,7 @@ class TestTraining:
             names.append(name)
             return name == "output_norm.weight"
 
-        m, ctx = trainable(learning_rate=1e-2, param_filter=only_output_norm)
+        m, ctx, _ = trainable(learning_rate=1e-2, param_filter=only_output_norm)
         before = last_logits(m, [1, 2, 3])
         ctx.opt_epoch(data(ctx.n_ctx), val_split=0.2)
         assert "output_norm.weight" in names
@@ -174,7 +178,7 @@ class TestTrainingGuards:
     """Each case aborts the process inside llama.cpp without the wrapper's check."""
 
     def test_opt_init_twice(self):
-        _, ctx = trainable()
+        _, ctx, _ = trainable()
         with pytest.raises(RuntimeError, match="already"):
             ctx.opt_init()
 
@@ -244,7 +248,7 @@ class TestTrainingGuards:
             train_ctx(tiny_model()).opt_epoch([0] * 1000)
 
     def test_too_few_tokens(self):
-        _, ctx = trainable()
+        _, ctx, _ = trainable()
         with pytest.raises(ValueError, match="at least"):
             ctx.opt_epoch([1] * ctx.n_ctx)
         # one window cannot be split into train and eval
@@ -252,12 +256,12 @@ class TestTrainingGuards:
             ctx.opt_epoch(data(ctx.n_ctx, windows=2), val_split=0.5)
 
     def test_token_outside_vocab(self):
-        _, ctx = trainable()
+        _, ctx, _ = trainable()
         with pytest.raises(ValueError, match="outside the vocabulary"):
             ctx.opt_epoch(data(ctx.n_ctx)[:-1] + [N_VOCAB])
 
     @pytest.mark.parametrize("val_split", [-0.1, 1.0])
     def test_val_split_range(self, val_split):
-        _, ctx = trainable()
+        _, ctx, _ = trainable()
         with pytest.raises(ValueError, match="val_split"):
             ctx.opt_epoch(data(ctx.n_ctx), val_split=val_split)

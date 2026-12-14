@@ -1258,7 +1258,7 @@ def ggml_backend_dev_count() -> int:
 
 def ggml_backend_dev_info() -> list:
     """
-    List per-device dicts {name, description, type} for every registered ggml device.
+    List per-device dicts {name, description, type, memory_free, memory_total} for every registered ggml device; memory is in bytes, as the backend reports it.
     """
 
 def llama_backend_init() -> None:
@@ -1461,7 +1461,12 @@ class GGUFContext:
 
     def find_key(self, arg: str, /) -> int: ...
 
-    def close(self) -> None: ...
+    def close(self) -> None:
+        """Free the native context. Idempotent."""
+
+    def __enter__(self) -> Self: ...
+
+    def __exit__(self, *args) -> bool: ...
 
     def get_key(self, arg: int, /) -> str: ...
 

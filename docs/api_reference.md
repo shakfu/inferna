@@ -1046,18 +1046,20 @@ Tools for estimating and optimizing GPU memory usage.
 
 ### `estimate_gpu_layers()`
 
-Estimate optimal number of GPU layers for available VRAM.
+Estimate the `n_gpu_layers` value that fits the given GPU memory.
 
 ```python
 def estimate_gpu_layers(
     model_path: str | Path,
     gpu_memory_mb: int | list[int],
     n_ctx: int = 2048,
-    n_batch: int = 1,
+    n_batch: int = 2048,
     n_parallel: int = 1,
     kv_cache_type: str = "f16",
     use_mmap: bool = True,
     verbose: bool = False,
+    n_ubatch: int = 512,
+    flash_attn: bool | None = None,
 ) -> MemoryEstimate
 ```
 
@@ -1065,67 +1067,80 @@ def estimate_gpu_layers(
 
 - `model_path`: Path to GGUF model file
 
-- `gpu_memory_mb`: Available VRAM in megabytes; a list gives one value per GPU and fills `tensor_split`
+- `gpu_memory_mb`: Available GPU memory in MiB; a list gives one value per GPU and fills `tensor_split`
 
-- `n_ctx`: Context window size per sequence
+- `n_ctx`: Context size
 
-- `n_batch`: Tokens per decode; sizes the compute graph, not the KV cache
+- `n_batch`, `n_ubatch`: llama.cpp `n_batch` and `n_ubatch`; they size the compute graph, not the KV cache
 
-- `n_parallel`: Number of parallel sequences
+- `n_parallel`: Number of parallel sequences; they share `n_ctx`, as in llama.cpp
 
-- `kv_cache_type`: KV cache type (`"f16"` or `"f32"`)
+- `kv_cache_type`: KV cache precision, `"f16"` or `"f32"`
+
+- `flash_attn`: size the graph for flash attention. `None` (auto) assumes it is on, as llama.cpp's auto enables it when the backend supports it. `False` gives the larger estimate
+
+Weights come from the GGUF tensor table. As in llama.cpp, `layers` counts the output layer, which is offloaded first, so full offload is `n_layer + 1`.
 
 **Returns:**
 
-- `MemoryEstimate`: Object with recommended settings
+- `MemoryEstimate`. Invalid input logs an error and returns an estimate with every field 0.
 
 **Example:**
 
 ```python
 from inferna import estimate_gpu_layers
 
-estimate = estimate_gpu_layers(
-    model_path="models/llama.gguf",
-    gpu_memory_mb=8000,  # 8GB VRAM
-    n_ctx=2048
-)
+estimate = estimate_gpu_layers("models/llama.gguf", gpu_memory_mb=8000, n_ctx=4096)
 
-print(f"Recommended GPU layers: {estimate.layers}")
-print(f"Estimated VRAM usage: {estimate.vram / 1024 / 1024:.2f} MB")
+print(f"GPU layers: {estimate.layers}")
+print(f"KV cache: {estimate.vram_kv / 1024**2:.0f} MB")
 ```
 
 ---
 
 ### `estimate_memory_usage()`
 
-Estimate memory requirements without GPU constraints.
+Estimate memory needs without a GPU budget.
 
 ```python
 def estimate_memory_usage(
     model_path: str | Path,
     n_ctx: int = 2048,
-    n_batch: int = 1,
+    n_batch: int = 2048,
     verbose: bool = False,
+    n_ubatch: int = 512,
+    flash_attn: bool | None = None,
 ) -> dict[str, Any]
 ```
 
-The dict has `model_size_mb`, `kv_cache_mb`, `graph_mb` and `parameters` (model architecture values).
+**Returns:** a dict. Invalid input returns `{"error": "..."}`. For Llama-3.2-1B-Instruct-Q8_0 at `n_ctx=2048`:
+
+```python
+{
+    "model_size_mb": {"f32": 4714, "f16": 2357, "q4_0": 662, "q8_0": 1252, "file": 1252},
+    "kv_cache_mb": {"f16": 64, "f32": 128},
+    "graph_mb": 276,
+    "parameters": {"n_embd": 2048, "n_layer": 16, "n_ff": 8192, "n_vocab": 128256, "total_params": 1235814432},
+}
+```
+
+`model_size_mb["file"]` is the weight size in this GGUF; the other keys scale the parameter count to each precision.
 
 ---
 
 ### `MemoryEstimate` Dataclass
 
-Memory estimation results.
+Result of `estimate_gpu_layers()`.
 
 ```python
 @dataclass
 class MemoryEstimate:
-    layers: int                          # Recommended GPU layers
-    graph_size: int                      # Computation graph size
-    vram: int                            # VRAM usage (bytes)
-    vram_kv: int                         # KV cache VRAM (bytes)
-    total_size: int                      # Total memory (bytes)
-    tensor_split: Optional[List[int]]    # Multi-GPU split
+    layers: int                                 # n_gpu_layers value, output layer included
+    graph_size: int                             # compute buffer per GPU (bytes)
+    vram: int                                   # estimated GPU memory in use (bytes)
+    vram_kv: int                                # KV cache for the offloaded layers (bytes)
+    total_size: int                             # all model weights (bytes)
+    tensor_split: Optional[List[int]] = None    # layers per GPU, multi-GPU only
 ```
 
 ---
@@ -1290,6 +1305,8 @@ ctx.set_sampler(0, None)         # detach
 
 Attaching binds the chain to that context for life: llama.cpp never resets the chain's backend state. A bound chain cannot be attached again, sampled with another context, or modified. Each case raises instead of aborting or sampling wrong. `chain.clone()` returns an unbound copy.
 
+On CUDA, a backend chain with `top_k` before `dist` does not reproduce a seed: the same seed and prompt can sample different tokens in different contexts. CUDA `top_k` returns candidates in no fixed order. See `docs/dev/issues/llama.cpp-backend-dist-seed-cuda.md`.
+
 **Training.** llama.cpp supports finetuning F32 models only; a quantized model overflows the backward graph and aborts, so `opt_init` rejects it. The KV cache must be F32 as well.
 
 ```python
@@ -1453,6 +1470,8 @@ llama_model_quantize("model-f16.gguf", "model-q4.gguf", params)
 
 ### Backend Management
 
+Linux and Windows dynamic builds, including the GPU wheels, start with no backend registered. `LLM` and the other high-level APIs call `ggml_backend_load_all()` for you. Code that uses `LlamaModel` directly must call it first, or the load fails with `no backends are loaded`. Static builds and macOS register their backends at build time.
+
 ```python
 from inferna.llama.llama_cpp import (
     ggml_backend_load_all,
@@ -1468,8 +1487,9 @@ ggml_backend_load_all()
 if llama_supports_gpu_offload():
     print("GPU offload supported")
 
+# Per-device dicts: name, description, type, memory_free, memory_total (bytes)
 for dev in ggml_backend_dev_info():
-    print(dev["name"], dev["type"], dev["description"])
+    print(dev["name"], dev["type"], dev["description"], dev["memory_free"])
 
 print(llama_version())  # llama.cpp version compiled into the library
 ```

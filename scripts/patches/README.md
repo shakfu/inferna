@@ -24,6 +24,7 @@ payload; each carries its own rationale in a header above the diff.
 | Patch | Trees | What it fixes |
 |-|-|-|
 | `ggml-metal-pin-msl-version-set-lang.patch` | llama.cpp (v0.4.0+), whisper.cpp (v1.9.4+) | Metal shader compilation depending on the host process's SDK rather than the running OS |
+| `llama.cpp-cuda-mmq-force-tiling-hip-only.patch` | llama.cpp (`b12977`), CUDA builds | 880 unused `mul_mat_q` kernel variants, about 14 MB of each CUDA wheel |
 | `stable-diffusion.cpp-diag-mask-inf-removed.patch` | sd.cpp (`master-1094-3bad892`, shared ggml at `b12359`) | compile failure: the MiniMax H3 audio VAE calls `ggml_diag_mask_inf`, which `b12359` removed |
 | `stable-diffusion.cpp-graph-view-unexported.patch` | sd.cpp (`master-1094-3bad892`, shared ggml) | LNK2019 in dynamic Windows builds: the compat layer calls `ggml_graph_view`, which `ggml-base.dll` does not export |
 
@@ -35,6 +36,24 @@ inserted `MTLGPUFamilyApple10_GGML` next to `MTLLanguageVersion4_0_GGML`
 (ggml-org/llama.cpp#33272). The hunk that marked that constant unused is gone;
 a `(void)` reference replaces it. A context-only rebase would have broken the
 patch on whisper.cpp `v1.9.5`, which lacks the new line.
+
+`cuda-mmq-force-tiling-hip-only` targets `ggml/src/ggml-cuda/mmq.cuh`.
+[#30022](https://github.com/ggml-org/llama.cpp/pull/30022) added a
+`force_tiling` template parameter to `mul_mat_q`, doubling its instantiations.
+The host sets it only on AMD GCN/CDNA (`multi_block_cu`), at run time, so CUDA
+builds compile every `force_tiling=true` variant. With `75-real;80-virtual`
+that is 880 unused variants: 30.8 MB of fatbin, 14.4 MB compressed. The patch
+adds `force_tiling` to the device-side `NO_DEVICE_CODE` guard for non-HIP
+builds, as upstream does for `has_fusion` and, in
+[#32921](https://github.com/ggml-org/llama.cpp/pull/32921), `iter_order`. Each
+variant becomes a stub of at most 640 B.
+
+It is safe only while the host selects `force_tiling` on AMD alone. Open PR
+[#33351](https://github.com/ggml-org/llama.cpp/pull/33351) enables it on
+NVIDIA for MoE, which would launch the stubs. The patch also comments the
+host's `force_tiling` line, so any upstream change there fails the build. If
+#33351 has merged, drop the patch. Upstream PR draft:
+`docs/dev/issues/llama.cpp-mmq-force-tiling-hip-only.md`.
 
 `diag-mask-inf-removed` builds the causal mask as
 `ggml_tri(ggml_fill(zeros, -inf), UPPER)`. Both forms write -inf where

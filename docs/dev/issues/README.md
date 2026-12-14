@@ -18,5 +18,7 @@ Drafts to file upstream, one issue per file. The first line is the issue title. 
 | [whisper-lang-auto-detect-english-only.md](whisper-lang-auto-detect-english-only.md) | whisper.cpp | wrong result | source |
 | [llama-load-mode-from-str-aborts.md](llama-load-mode-from-str-aborts.md) | llama.cpp | abort | observed |
 | [ggml-metal-opt-step-simdgroup-gate.md](ggml-metal-opt-step-simdgroup-gate.md) | llama.cpp (ggml) | abort | observed |
+| [llama.cpp-mmq-force-tiling-hip-only.md](llama.cpp-mmq-force-tiling-hip-only.md) | llama.cpp (ggml-cuda) | build size | measured |
+| [llama.cpp-backend-dist-seed-cuda.md](llama.cpp-backend-dist-seed-cuda.md) | llama.cpp (ggml-cuda) | seed not reproducible | observed |
 
 Not drafted: stable-diffusion.cpp's `sd_*_name()` functions check only `value < COUNT`. A negative value indexes before the name table only where the enum's underlying type is signed (MSVC); GCC and Clang choose an unsigned type, so the read does not happen there.

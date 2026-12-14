@@ -217,7 +217,7 @@ class TestEstimateGpuLayers:
 
         assert isinstance(estimate, MemoryEstimate)
         assert estimate.layers >= 0
-        assert estimate.layers <= 32
+        assert estimate.layers <= 33  # n_layer + 1: llama.cpp counts the output layer
         assert estimate.tensor_split is None
         assert estimate.graph_size > 0
         assert estimate.total_size > 0
@@ -246,7 +246,7 @@ class TestEstimateGpuLayers:
 
         assert isinstance(estimate, MemoryEstimate)
         assert estimate.layers >= 0
-        assert estimate.layers <= 32
+        assert estimate.layers <= 33  # n_layer + 1: llama.cpp counts the output layer
         assert estimate.tensor_split is not None
         assert len(estimate.tensor_split) == 2
         assert sum(estimate.tensor_split) == estimate.layers
@@ -322,12 +322,6 @@ class TestEstimateMemoryUsage:
         assert result["model_size_mb"]["f16"] > result["model_size_mb"]["q4_0"]
         assert result["kv_cache_mb"]["f32"] > result["kv_cache_mb"]["f16"]
 
-        # llama.cpp sizes the KV cache from n_ctx; n_batch only sizes the graph.
-        # 32 layers * 2048 ctx * 4096 embd * 2 bytes * 2 (K, V) = 1024 MiB
-        assert result["kv_cache_mb"]["f16"] == pytest.approx(1024, rel=0.01)
-        big = estimate_memory_usage(model_path="dummy.gguf", n_ctx=2048, n_batch=512)
-        assert big["kv_cache_mb"] == result["kv_cache_mb"]
-
 
 # @pytest.mark.integration
 class TestMemoryIntegration:
@@ -353,3 +347,65 @@ class TestMemoryIntegration:
         )
         assert isinstance(estimate, MemoryEstimate)
         assert estimate.layers >= 0
+
+
+# Anchored to this file, not the cwd: see the note in conftest.py.
+_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_MODEL = _ROOT / "models" / "Llama-3.2-1B-Instruct-Q8_0.gguf"
+
+
+@pytest.mark.skipif(not DEFAULT_MODEL.exists(), reason="test model not available")
+class TestDumpMetadataRealModel:
+    """dump_metadata_json used to load the model and then throw the result
+    away, returning hardcoded defaults for every field except vocab size.
+    These pin it to the model's actual shape.
+    """
+
+    def test_reports_actual_model_shape(self):
+        metadata = dump_metadata_json(str(DEFAULT_MODEL))
+
+        # Llama-3.2-1B: 16 layers / 2048 embd / 32:8 GQA, none of which
+        # match the old hardcoded 32 / 4096 / 32:32 defaults.
+        assert metadata["general.architecture"] == "llama"
+        assert metadata["llama.block_count"] == 16
+        assert metadata["llama.embedding_length"] == 2048
+        assert metadata["llama.attention.head_count"] == 32
+        assert metadata["llama.attention.head_count_kv"] == 8
+        assert metadata["llama.context_length"] == 131072
+        assert len(metadata["tokenizer.ggml.tokens"]) == 128256
+
+    def test_does_not_allocate_weights(self):
+        """A full load put the weights on the GPU, and failed for models larger than the GPU."""
+        import inferna.llama.llama_cpp as cy
+
+        real, seen = cy.LlamaModel, []
+
+        def spy(path, params, *args, **kwargs):
+            seen.append(params.no_alloc)
+            return real(path, params, *args, **kwargs)
+
+        with patch("inferna.llama.llama_cpp.LlamaModel", side_effect=spy):
+            metadata = dump_metadata_json(str(DEFAULT_MODEL))
+        assert seen == [True]
+        assert metadata["general.parameter_count"] == 1235814432
+
+    def test_reports_sliding_window(self):
+        """Full-attention model, so the SWA window is 0."""
+        metadata = dump_metadata_json(str(DEFAULT_MODEL))
+        assert metadata["llama.attention.sliding_window"] == 0
+
+    def test_estimate_uses_gqa_ratio(self):
+        """KV cache scales with n_head_kv, not n_embd: with 32:8 GQA the
+        cache is a quarter of what the embedding width alone implies."""
+        estimate = estimate_gpu_layers(
+            str(DEFAULT_MODEL),
+            gpu_memory_mb=32768,
+            n_ctx=4096,
+        )
+
+        n_layer, n_embd, n_head, n_head_kv = 16, 2048, 32, 8
+        head_dim = n_embd // n_head
+        expected_per_layer = 4096 * 1 * 1 * (head_dim * n_head_kv) * 2 * 1 * 2
+
+        assert estimate.layers == n_layer + 1  # all blocks plus the output layer
+        assert estimate.vram_kv == n_layer * expected_per_layer

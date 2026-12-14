@@ -3311,10 +3311,14 @@ void inferna::init_llama(nb::module_& m) {
                 default: break;
             }
             info["type"] = std::string(tname);
+            size_t free_mem = 0, total_mem = 0;
+            ggml_backend_dev_memory(d, &free_mem, &total_mem);
+            info["memory_free"]  = free_mem;
+            info["memory_total"] = total_mem;
             out.append(info);
         }
         return out;
-    }, "List per-device dicts {name, description, type} for every registered ggml device.");
+    }, "List per-device dicts {name, description, type, memory_free, memory_total} for every registered ggml device; memory is in bytes, as the backend reports it.");
 
     m.def("llama_backend_init", [](){
         nb::ft_lock_guard g(inferna::registry_mutex());
@@ -3628,6 +3632,12 @@ void inferna::init_llama(nb::module_& m) {
         .def("close", [](GGUFContextW& s){
             if (s.ptr && s.owner) gguf_free(s.ptr);
             s.ptr = nullptr;
+        }, "Free the native context. Idempotent.")
+        .def("__enter__", [](nb::object self){ return self; }, nb::sig("def __enter__(self) -> typing.Self"))
+        .def("__exit__", [](GGUFContextW& s, nb::args){
+            if (s.ptr && s.owner) gguf_free(s.ptr);
+            s.ptr = nullptr;
+            return false;
         })
         .def("get_key", [](GGUFContextW& s, int key_id){
             gguf_check_key(s, key_id);

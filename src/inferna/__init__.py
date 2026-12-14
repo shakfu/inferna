@@ -52,7 +52,7 @@ from .batching import batch_generate, BatchGenerator, BatchRequest, BatchRespons
 # Memory utilities
 from .memory import estimate_gpu_layers, estimate_memory_usage
 
-__version__ = "1.0.0"
+__version__ = "1.1.1"
 
 # The semver-stable API, with inferna.core and inferna.embedder. See "API stability" in README.md.
 __all__ = [
