@@ -24,6 +24,7 @@ payload; each carries its own rationale in a header above the diff.
 | Patch | Trees | What it fixes |
 |-|-|-|
 | `ggml-metal-pin-msl-version-set-lang.patch` | llama.cpp (v0.4.0+), whisper.cpp (v1.9.4+) | Metal shader compilation depending on the host process's SDK rather than the running OS |
+| `llama.cpp-metal-norm-fusion-reused-intermediate.patch` | llama.cpp (`b12977`) | blank Metal renders: a fused NORM/MUL/ADD kernel read a norm output it never writes |
 | `llama.cpp-cuda-mmq-force-tiling-hip-only.patch` | llama.cpp (`b12977`), CUDA builds | 880 unused `mul_mat_q` kernel variants, about 14 MB of each CUDA wheel |
 | `stable-diffusion.cpp-diag-mask-inf-removed.patch` | sd.cpp (`master-1094-3bad892`, shared ggml at `b12359`) | compile failure: the MiniMax H3 audio VAE calls `ggml_diag_mask_inf`, which `b12359` removed |
 | `stable-diffusion.cpp-graph-view-unexported.patch` | sd.cpp (`master-1094-3bad892`, shared ggml) | LNK2019 in dynamic Windows builds: the compat layer calls `ggml_graph_view`, which `ggml-base.dll` does not export |
@@ -54,6 +55,22 @@ NVIDIA for MoE, which would launch the stubs. The patch also comments the
 host's `force_tiling` line, so any upstream change there fails the build. If
 #33351 has merged, drop the patch. Upstream PR draft:
 `docs/dev/issues/llama.cpp-mmq-force-tiling-hip-only.md`.
+
+`metal-norm-fusion-reused-intermediate` targets
+`ggml/src/ggml-metal/ggml-metal-fusion.cpp`.
+[#32300](https://github.com/ggml-org/llama.cpp/pull/32300) let the norm output
+be either operand of a fused MUL/ADD, but did not check that the other operand
+is independent of the chain. The fused kernel writes only the last node.
+Z-Image's final layer is `add(norm(x), mul(norm(x), scale))`: the ADD's other
+operand is the norm output, which is never written. On Metal every
+`z_image_turbo` render beyond 256x256 at 2 steps came out uniform white
+(`rwt.py` sd 1-3, 1.1.1). Diffusion on CPU, or `GGML_METAL_FUSION_DISABLE=1`,
+rendered correctly. The patch backports
+[#34108](https://github.com/ggml-org/llama.cpp/pull/34108) (`a420321aa`, first
+in `b13104`): each elided intermediate must have exactly one use. It is a
+`llama.cpp-*` patch, not `ggml-*`, because whisper.cpp `v1.9.5`'s bundled ggml
+predates #32300; whisper and sd.cpp compile llama.cpp's ggml anyway. Drop it
+once llama.cpp vendors #34108.
 
 `diag-mask-inf-removed` builds the causal mask as
 `ggml_tri(ggml_fill(zeros, -inf), UPPER)`. Both forms write -inf where

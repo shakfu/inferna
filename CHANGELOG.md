@@ -24,8 +24,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ## [1.1.1]
 
-Ports cyllama's llama.cpp `b12977` (v1.1.1) bump.
-
 ### Added
 
 - **Quantization can be cancelled.** `LlamaModelQuantizeParams.abort_callback` takes a callable polled before each tensor; returning True makes `llama_model_quantize` raise `InterruptedError`. An exception in the callback also aborts, and is re-raised.
@@ -57,6 +55,8 @@ Ports cyllama's llama.cpp `b12977` (v1.1.1) bump.
 - **llama.cpp bumped to `b12977` (v1.1.1).** `MtmdGenAudioType` gains the 8 new pipelines, `ZONOS3` through `VOXCPM2`. `gen_audio_info` now reports `n_channels`, because gen-audio PCM output can be interleaved stereo. `ggml-metal-pin-msl-version-set-lang.patch` is rebased; see `scripts/patches/README.md`.
 
 ### Fixed
+
+- **Stable Diffusion on Metal no longer renders blank images.** In 1.1.1, Z-Image images came out uniform white at any size or step count beyond 256x256 at 2 steps. The ggml in llama.cpp `b12977` fused `add(norm(x), mul(norm(x), scale))` into one Metal kernel. That kernel read the norm output, which it never writes. `llama.cpp-metal-norm-fusion-reused-intermediate.patch` backports the upstream fix (llama.cpp #34108) instead of bumping llama.cpp in a patch release. See `scripts/patches/README.md`. Ported from cyllama 1.1.2.
 
 - **`estimate_memory_usage()`, `estimate_gpu_layers()` and `dump_metadata_json()` no longer load the weights.** The metadata read did a full model load, which offloaded every layer to the GPU and failed for models larger than the GPU. It now loads with `no_alloc`, as llama.cpp's own fit does.
 
